@@ -72,5 +72,5 @@ def pipeline(corpus: Path, tmp_path: Path) -> RagPipeline:
         raw_directory=corpus,
         processed_directory=tmp_path / "data" / "processed",
     )
-    pipe.index(max_chunk_size=400)
+    pipe.build_index(max_chunk_size=400)
     return pipe

@@ -9,11 +9,9 @@ from tqdm import tqdm
 
 from src.evaluation import DEFAULT_KS, evaluate_recall, validate_results
 from src.generation import Generator
-from src.index import Indexer, IndexStore
-from src.index.store import IndexError_
+from src.index import Index, build_index
 from src.io_utils import InputError, load_model, save_model
 from src.models import (
-    IndexManifest,
     MinimalAnswer,
     MinimalSearchResults,
     MinimalSource,
@@ -22,7 +20,6 @@ from src.models import (
     StudentSearchResults,
     StudentSearchResultsAndAnswer,
 )
-from src.retrieval import Retriever
 
 
 class RagPipeline:
@@ -43,26 +40,17 @@ class RagPipeline:
         self.raw_directory = Path(raw_directory)
         self.processed_directory = Path(processed_directory)
         self.model_name = model_name
-        self._retriever: Optional[Retriever] = None
+        self._index: Optional[Index] = None
         self._generator: Optional[Generator] = None
 
     # -- components ------------------------------------------------------
 
     @property
-    def retriever(self) -> Retriever:
-        """The retriever, loaded on first access."""
-        if self._retriever is None:
-            store = IndexStore(self.processed_directory)
-            if not store.exists():
-                raise InputError(
-                    f"No index found under {self.processed_directory}: "
-                    "run 'index' first"
-                )
-            try:
-                self._retriever = Retriever(self.processed_directory)
-            except IndexError_ as error:
-                raise InputError(f"Corrupted index: {error}") from error
-        return self._retriever
+    def index(self) -> Index:
+        """The Index, loaded from disk on first access."""
+        if self._index is None:
+            self._index = Index.load(self.processed_directory)
+        return self._index
 
     @property
     def generator(self) -> Generator:
@@ -73,25 +61,23 @@ class RagPipeline:
 
     # -- indexing --------------------------------------------------------
 
-    def index(self, max_chunk_size: int = 2000) -> IndexManifest:
-        """Build the index from the raw corpus.
+    def build_index(self, max_chunk_size: int = 2000) -> Index:
+        """Build the Index from the raw corpus, save it and keep it.
 
         Args:
             max_chunk_size: Maximum chunk size in characters.
 
         Returns:
-            The manifest of the written index.
+            The new Index, already written under ``processed_directory``.
         """
         if not self.raw_directory.is_dir():
             raise InputError(
                 f"Raw corpus directory not found: {self.raw_directory}"
             )
-        indexer = Indexer(
-            self.raw_directory, self.processed_directory, max_chunk_size
-        )
-        manifest = indexer.build()
-        self._retriever = None
-        return manifest
+        index = build_index(self.raw_directory, max_chunk_size)
+        index.save(self.processed_directory)
+        self._index = index
+        return index
 
     # -- retrieval -------------------------------------------------------
 
@@ -99,7 +85,7 @@ class RagPipeline:
         """Retrieve the top-``k`` sources for one query."""
         if k <= 0 or not query.strip():
             return []
-        return self.retriever.search(query, k)
+        return self.index.search(query, k)
 
     def search_dataset(
         self,
@@ -166,7 +152,7 @@ class RagPipeline:
         """Generate an answer for every entry of a search results file.
 
         Chunk texts are re-read from the corpus files using the spans, so
-        the file can come from any retriever.
+        the file can come from any search.
 
         Returns:
             The path of the written StudentSearchResultsAndAnswer file.

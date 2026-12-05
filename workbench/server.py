@@ -163,7 +163,7 @@ def create_app(
     def health() -> Dict[str, Any]:
         """Liveness probe with index statistics."""
         try:
-            manifest = pipeline.retriever.manifest
+            manifest = pipeline.index.manifest
         except InputError as error:
             raise HTTPException(status_code=503, detail=str(error))
         return {
@@ -171,7 +171,7 @@ def create_app(
             "chunks": manifest.chunk_count,
             "files": manifest.file_count,
             "max_chunk_size": manifest.max_chunk_size,
-            "vocabulary": len(pipeline.retriever.bm25.vocabulary),
+            "vocabulary": len(pipeline.index.bm25.vocabulary),
             "model": pipeline.model_name,
             "raw_directory": str(pipeline.raw_directory),
         }
@@ -219,7 +219,7 @@ def create_app(
     def learn_files(q: str = "", limit: int = 30) -> List[str]:
         """Indexed corpus files whose path contains ``q``."""
         try:
-            paths = pipeline.retriever.file_paths
+            paths = pipeline.index.file_paths
         except InputError as error:
             raise HTTPException(status_code=503, detail=str(error))
         return corpus_files(paths, q, max(1, min(limit, 100)))
@@ -243,9 +243,9 @@ def create_app(
         """Rank chunks for a query and split every score by term."""
         try:
             with lock:
-                retriever = pipeline.retriever
+                index = pipeline.index
                 return explain_bm25(
-                    retriever.bm25, retriever.chunks,
+                    index.bm25, index.chunks,
                     request.query.strip(), request.k,
                 )
         except InputError as error:
@@ -305,9 +305,9 @@ def create_app(
         started = time.perf_counter()
         try:
             with lock:
-                manifest = pipeline.index(
+                manifest = pipeline.build_index(
                     max_chunk_size=request.max_chunk_size
-                )
+                ).manifest
         except (InputError, RuntimeError) as error:
             raise HTTPException(status_code=503, detail=str(error))
         return {

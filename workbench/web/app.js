@@ -259,9 +259,9 @@
       ['src/models.py', 'The pydantic models from the subject, plus Chunk and ScoredSource.'],
       ['src/chunking/', 'Python chunking with ast, Markdown chunking on headings.'],
       ['src/tokenizer.py', 'Turns text into terms, splitting identifiers.'],
-      ['src/index/indexer.py', 'Walks the corpus and builds the index.'],
+      ['src/index/indexer.py', 'Walks the corpus and builds the Index.'],
       ['src/index/bm25.py', 'Sparse term counts and BM25 weights.'],
-      ['src/retrieval/retriever.py', 'BM25 search over the persisted index.'],
+      ['src/index/index.py', 'The Index: BM25 search, and saving and loading data/processed/.'],
       ['src/generation/generator.py', 'Prompt building and Qwen3 decoding.'],
       ['src/evaluation.py', 'IoU and recall@k, the same rules as the moulinette.'],
       ['src/api.py', 'This workbench’s server and the bonus HTTP API.']

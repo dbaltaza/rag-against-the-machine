@@ -74,7 +74,7 @@ def create_app(pipeline: RagPipeline) -> FastAPI:
     def health() -> Dict[str, Any]:
         """Liveness probe with index statistics."""
         try:
-            manifest = pipeline.retriever.manifest
+            manifest = pipeline.index.manifest
         except InputError as error:
             raise HTTPException(status_code=503, detail=str(error))
         return {

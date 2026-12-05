@@ -87,7 +87,7 @@ class RagCli:
                 f"--max_chunk_size must be at most {MAX_CONTEXT_LENGTH}: the "
                 "moulinette rejects longer sources"
             )
-        manifest = self._pipeline.index(max_chunk_size=size)
+        manifest = self._pipeline.build_index(max_chunk_size=size).manifest
         print(
             f"Ingestion complete! Indices saved under "
             f"{self._pipeline.processed_directory}/ "

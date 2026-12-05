@@ -144,11 +144,9 @@ src/
 │   ├── markdown.py    heading/paragraph chunking of .md / .txt files
 │   └── base.py        line splitting, span packing, strategy selection
 ├── index/
-│   ├── indexer.py     corpus walk, chunking, index build
-│   ├── bm25.py        sparse term-frequency matrix -> BM25 weights
-│   └── store.py       persistence under data/processed/
-├── retrieval/
-│   └── retriever.py   BM25 search over the persisted index
+│   ├── indexer.py     build_index(): corpus walk, chunking, tokenizing
+│   ├── index.py       Index: chunks + BM25, search, save/load data/processed/
+│   └── bm25.py        sparse term-frequency matrix -> BM25 weights
 ├── generation/
 │   └── generator.py   Qwen3-0.6B prompt building and decoding
 ├── evaluation.py      recall@k with the IoU >= 0.05 rule
@@ -160,15 +158,15 @@ Data flow:
 
 ```
 data/raw/**/*.{py,md,txt}
-   │  Indexer.corpus_files()          skips tests/, benchmarks/, .git, ...
+   │  corpus_files()                  skips tests/, benchmarks/, .git, ...
    ▼
 chunk_file()  ── python.py / markdown.py ──►  List[Chunk]
    │  index_text_for(): "<relative path> x2 + chunk text"
    ▼
 term_frequency_matrix()  ──►  CSR (chunks x vocabulary), vocabulary.json
-   │  persisted as chunks.jsonl, term_frequencies.npz, vocabulary.json, manifest.json
+   │  Index.save(): chunks.jsonl, term_frequencies.npz, vocabulary.json, manifest.json
    ▼
-Retriever ── BM25Index.scores(query) ──► top-k ScoredSource
+Index.search() ── BM25Index.scores(query) ──► top-k ScoredSource
    │
    ▼
 Generator.build_prompt()  ──►  Qwen3-0.6B  ──►  MinimalAnswer
