@@ -13,7 +13,6 @@ from typing import Any, Optional
 from src.io_utils import InputError
 from src.models import MinimalSearchResults, StudentSearchResults
 from src.pipeline import RagPipeline
-from src.retrieval.retriever import MODES
 
 MAX_CONTEXT_LENGTH = 2000
 
@@ -43,17 +42,6 @@ def _as_query(value: Any) -> str:
     return query
 
 
-def _as_mode(value: Any) -> str:
-    """Validate a retrieval mode name."""
-    mode = str(value).lower()
-    if mode not in MODES:
-        choices = ", ".join(MODES)
-        raise InputError(
-            f"Unknown retrieval mode '{value}'; choose one of {choices}"
-        )
-    return mode
-
-
 def _as_path(value: Any, name: str) -> str:
     """Coerce a CLI value to a non-empty path string."""
     if value is None or not str(value).strip():
@@ -70,8 +58,6 @@ class RagCli:
     Args:
         raw_directory: Corpus root (default ``data/raw``).
         processed_directory: Index directory (default ``data/processed``).
-        cache_directory: Query cache directory (default ``data/cache``).
-        use_cache: Enable the on-disk query cache.
         model_name: Language model used for answer generation.
     """
 
@@ -79,8 +65,6 @@ class RagCli:
         self,
         raw_directory: str = "data/raw",
         processed_directory: str = "data/processed",
-        cache_directory: str = "data/cache",
-        use_cache: bool = True,
         model_name: str = "Qwen/Qwen3-0.6B",
     ) -> None:
         self._pipeline = RagPipeline(
@@ -88,25 +72,14 @@ class RagCli:
             processed_directory=_as_path(
                 processed_directory, "processed_directory"
             ),
-            cache_directory=_as_path(cache_directory, "cache_directory"),
-            use_cache=bool(use_cache),
             model_name=str(model_name),
         )
 
-    def index(
-        self,
-        max_chunk_size: int = 2000,
-        incremental: bool = False,
-        semantic: bool = False,
-        semantic_model: Optional[str] = None,
-    ) -> None:
+    def index(self, max_chunk_size: int = 2000) -> None:
         """Ingest the raw corpus and build the index.
 
         Args:
             max_chunk_size: Maximum chunk size in characters (1..2000).
-            incremental: Re-index only the files that changed (bonus).
-            semantic: Also build a dense embedding index (bonus).
-            semantic_model: Sentence encoder for the embeddings.
         """
         size = _as_int(max_chunk_size, "max_chunk_size", minimum=1)
         if size > MAX_CONTEXT_LENGTH:
@@ -114,12 +87,7 @@ class RagCli:
                 f"--max_chunk_size must be at most {MAX_CONTEXT_LENGTH}: the "
                 "moulinette rejects longer sources"
             )
-        manifest = self._pipeline.index(
-            max_chunk_size=size,
-            incremental=bool(incremental),
-            semantic=bool(semantic),
-            semantic_model=semantic_model,
-        )
+        manifest = self._pipeline.index(max_chunk_size=size)
         print(
             f"Ingestion complete! Indices saved under "
             f"{self._pipeline.processed_directory}/ "
@@ -130,7 +98,6 @@ class RagCli:
         self,
         query: Optional[str] = None,
         k: int = 10,
-        mode: str = "lexical",
         as_json: bool = False,
     ) -> None:
         """Return the top-k sources for a single query.
@@ -138,13 +105,11 @@ class RagCli:
         Args:
             query: The question to search for.
             k: Number of sources to return.
-            mode: ``lexical``, ``semantic`` or ``hybrid`` (bonus modes).
             as_json: Print a StudentSearchResults JSON instead of a list.
         """
         text = _as_query(query)
         count = _as_int(k, "k")
-        hits = self._pipeline.search(text, count, _as_mode(mode))
-        self._pipeline.cache.save()
+        hits = self._pipeline.search(text, count)
         if as_json:
             entry = MinimalSearchResults(
                 question_id="query",
@@ -173,7 +138,6 @@ class RagCli:
         dataset_path: Optional[str] = None,
         k: int = 10,
         save_directory: Optional[str] = None,
-        mode: str = "lexical",
     ) -> None:
         """Run search over a whole dataset and write a results JSON file.
 
@@ -182,13 +146,11 @@ class RagCli:
             k: Number of sources per question.
             save_directory: Directory receiving the StudentSearchResults
                 file (named after the dataset file).
-            mode: ``lexical``, ``semantic`` or ``hybrid`` (bonus modes).
         """
         path = self._pipeline.search_dataset(
             _as_path(dataset_path, "dataset_path"),
             _as_int(k, "k"),
             _as_path(save_directory, "save_directory"),
-            _as_mode(mode),
         )
         print(f"Saved student_search_results to {path}")
 
@@ -196,7 +158,6 @@ class RagCli:
         self,
         query: Optional[str] = None,
         k: int = 5,
-        mode: str = "lexical",
         as_json: bool = False,
     ) -> None:
         """Answer a single query using the retrieved context.
@@ -204,12 +165,9 @@ class RagCli:
         Args:
             query: The question to answer.
             k: Number of sources retrieved as context.
-            mode: ``lexical``, ``semantic`` or ``hybrid`` (bonus modes).
             as_json: Print the MinimalAnswer as JSON.
         """
-        result = self._pipeline.answer(
-            _as_query(query), _as_int(k, "k"), _as_mode(mode)
-        )
+        result = self._pipeline.answer(_as_query(query), _as_int(k, "k"))
         if as_json:
             print(result.model_dump_json(indent=2))
             return
@@ -277,11 +235,6 @@ class RagCli:
                 f"Recall@{k}: {value:.3f}" for k, value in recalls.items()
             )
         )
-
-    def clear_cache(self) -> None:
-        """Delete the on-disk query cache (bonus)."""
-        self._pipeline.cache.clear()
-        print("Query cache cleared")
 
     def serve(self, host: str = "127.0.0.1", port: int = 8000) -> None:
         """Expose search and answer over a local HTTP API (bonus).

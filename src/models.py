@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import List, Optional
+from typing import List
 
 from pydantic import BaseModel, Field
 
@@ -120,5 +120,3 @@ class IndexManifest(BaseModel):
     raw_directory: str
     chunk_count: int
     file_count: int
-    file_hashes: dict[str, str] = Field(default_factory=dict)
-    semantic_model: Optional[str] = None

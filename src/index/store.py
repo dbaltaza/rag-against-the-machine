@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List
 
-import numpy as np
 import scipy.sparse as sp
-from numpy.typing import NDArray
 
 from src.models import Chunk, IndexManifest
 
@@ -16,7 +14,6 @@ CHUNKS_FILE = "chunks.jsonl"
 TF_FILE = "term_frequencies.npz"
 VOCAB_FILE = "vocabulary.json"
 MANIFEST_FILE = "manifest.json"
-EMBEDDINGS_FILE = "embeddings.npy"
 
 
 class IndexError_(Exception):
@@ -101,24 +98,3 @@ class IndexStore:
                 return IndexManifest.model_validate_json(f.read())
         except (OSError, ValueError) as error:
             raise IndexError_(f"Cannot read {path}: {error}") from error
-
-    def save_embeddings(self, embeddings: NDArray[np.float32]) -> None:
-        """Persist the dense embedding matrix (semantic bonus)."""
-        self.directory.mkdir(parents=True, exist_ok=True)
-        np.save(self.directory / EMBEDDINGS_FILE, embeddings)
-
-    def load_embeddings(self) -> Optional[NDArray[np.float32]]:
-        """Load the dense embedding matrix, or None if absent."""
-        path = self.directory / EMBEDDINGS_FILE
-        if not path.is_file():
-            return None
-        try:
-            return np.asarray(np.load(path), dtype=np.float32)
-        except (OSError, ValueError) as error:
-            raise IndexError_(f"Cannot read {path}: {error}") from error
-
-    def delete_embeddings(self) -> None:
-        """Remove a stale embedding matrix."""
-        path = self.directory / EMBEDDINGS_FILE
-        if path.is_file():
-            path.unlink()

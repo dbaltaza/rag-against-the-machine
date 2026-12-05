@@ -83,13 +83,12 @@ def test_evaluate_dataset(
     assert unknown.status_code == 404
 
 
-def test_index_and_cache_endpoints(pipeline: RagPipeline) -> None:
+def test_index_endpoint(pipeline: RagPipeline) -> None:
     client = TestClient(create_app(pipeline))
-    body = client.post("/index", json={"incremental": True}).json()
+    body = client.post("/index", json={}).json()
     assert body["chunks"] > 0 and body["max_chunk_size"] == 2000
     too_big = client.post("/index", json={"max_chunk_size": 5000})
     assert too_big.status_code == 422
-    assert client.post("/cache/clear").json() == {"status": "cleared"}
 
 
 def test_static_assets(pipeline: RagPipeline) -> None:

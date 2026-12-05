@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from typing import Dict, List, Optional, Sequence
+from typing import Iterable, List, Optional, Sequence
 
 import numpy as np
 from pydantic import BaseModel
@@ -245,12 +245,12 @@ def preview_prompt(
 
 
 def corpus_files(
-    file_hashes: Dict[str, str], needle: str, limit: int
+    file_paths: Iterable[str], needle: str, limit: int
 ) -> List[str]:
     """Indexed file paths containing ``needle``, shortest first."""
     lowered = needle.lower().strip()
     matches = [
-        path for path in file_hashes
+        path for path in file_paths
         if strategy_for(path) and lowered in path.lower()
     ]
     matches.sort(key=lambda path: (len(path), path))

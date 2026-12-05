@@ -1,6 +1,5 @@
 """End-to-end tests of the pipeline on a tiny corpus (no LLM)."""
 
-import json
 from pathlib import Path
 
 import pytest
@@ -66,27 +65,3 @@ def test_missing_index(tmp_path: Path) -> None:
     )
     with pytest.raises(InputError, match="No index found"):
         pipe.search("anything", 3)
-
-
-def test_incremental_update(pipeline: RagPipeline, corpus: Path) -> None:
-    before = pipeline.retriever.manifest.chunk_count
-    new_file = corpus / "repo" / "docs" / "flanges.md"
-    new_file.write_text("# Flanges\n\nFlanges hold sprockets.\n")
-    manifest = pipeline.index(max_chunk_size=400, incremental=True)
-    assert manifest.chunk_count == before + 1
-    assert pipeline.search("flanges", 1)[0].file_path.endswith("flanges.md")
-    new_file.unlink()
-    manifest = pipeline.index(max_chunk_size=400, incremental=True)
-    assert manifest.chunk_count == before
-    assert pipeline.search("flanges", 1) == []
-
-
-def test_query_cache_roundtrip(pipeline: RagPipeline) -> None:
-    first = pipeline.search("install sprockets", 2)
-    pipeline.cache.save()
-    cache_file = pipeline.cache_directory / "queries.json"
-    assert cache_file.is_file()
-    data = json.loads(cache_file.read_text())
-    assert len(data) == 1
-    again = pipeline.search("install sprockets", 2)
-    assert [hit.file_path for hit in again] == [hit.file_path for hit in first]

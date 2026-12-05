@@ -18,18 +18,16 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from src.api import QueryRequest, Request, create_router
 from src.evaluation import DEFAULT_KS, MIN_IOU, interval_iou, question_recall
 from src.io_utils import InputError, load_model
 from src.models import (
     AnsweredQuestion,
-    MinimalAnswer,
-    MinimalSearchResults,
     MinimalSource,
     RagDataset,
     ScoredSource,
 )
 from src.pipeline import RagPipeline
-from src.retrieval.retriever import MODES
 from workbench.learn import (
     BM25Explanation,
     ChunkPreview,
@@ -47,37 +45,26 @@ WEB_PAGE = WEB_DIRECTORY / "index.html"
 MAX_FILE_BYTES = 2_000_000
 
 
-class QueryRequest(BaseModel):
-    """Body of the search and answer endpoints."""
-
-    query: str = Field(min_length=1)
-    k: int = Field(default=5, ge=0, le=100)
-    mode: str = "lexical"
-
-
-class IndexRequest(BaseModel):
+class IndexRequest(Request):
     """Body of the index endpoint."""
 
     max_chunk_size: int = Field(default=2000, ge=100, le=2000)
-    incremental: bool = True
-    semantic: bool = False
 
 
-class EvaluateRequest(BaseModel):
+class EvaluateRequest(Request):
     """Body of the evaluate endpoint."""
 
     dataset: str = Field(min_length=1)
     k: int = Field(default=10, ge=1, le=100)
-    mode: str = "lexical"
 
 
-class TextRequest(BaseModel):
+class TextRequest(Request):
     """Body of the tokenizer endpoint."""
 
     text: str = Field(max_length=5000)
 
 
-class ChunkRequest(BaseModel):
+class ChunkRequest(Request):
     """Body of the chunk preview endpoint."""
 
     path: str = Field(min_length=1)
@@ -107,7 +94,6 @@ class EvaluateResponse(BaseModel):
 
     dataset: str
     k: int
-    mode: str
     seconds: float
     recall: Dict[int, float]
     questions: List[QuestionResult]
@@ -149,14 +135,6 @@ def create_app(
     answered_directory = Path(datasets_directory) / "AnsweredQuestions"
     lock = threading.Lock()
 
-    def check_mode(mode: str) -> str:
-        if mode not in MODES:
-            raise HTTPException(
-                status_code=422,
-                detail=f"mode must be one of {list(MODES)}",
-            )
-        return mode
-
     def dataset_names() -> List[str]:
         if not answered_directory.is_dir():
             return []
@@ -193,54 +171,22 @@ def create_app(
             "chunks": manifest.chunk_count,
             "files": manifest.file_count,
             "max_chunk_size": manifest.max_chunk_size,
-            "semantic": manifest.semantic_model,
             "vocabulary": len(pipeline.retriever.bm25.vocabulary),
             "model": pipeline.model_name,
             "raw_directory": str(pipeline.raw_directory),
         }
 
-    @app.post("/search", response_model=MinimalSearchResults)
-    def search(request: QueryRequest) -> MinimalSearchResults:
-        """Return the top-k sources for a query."""
-        mode = check_mode(request.mode)
-        try:
-            with lock:
-                hits = pipeline.search(request.query.strip(), request.k, mode)
-                pipeline.cache.save()
-        except (InputError, RuntimeError) as error:
-            raise HTTPException(status_code=503, detail=str(error))
-        return MinimalSearchResults(
-            question_id="query",
-            question=request.query,
-            retrieved_sources=[hit.to_minimal() for hit in hits],
-        )
+    app.include_router(create_router(pipeline, lock))
 
     @app.post("/explore", response_model=List[ScoredSource])
     def explore(request: QueryRequest) -> List[ScoredSource]:
         """Return the top-k sources with their score and chunk text."""
-        mode = check_mode(request.mode)
         try:
             with lock:
-                hits = pipeline.search(request.query.strip(), request.k, mode)
-                pipeline.cache.save()
+                hits = pipeline.search(request.query.strip(), request.k)
         except (InputError, RuntimeError) as error:
             raise HTTPException(status_code=503, detail=str(error))
         return hits
-
-    @app.post("/answer", response_model=MinimalAnswer)
-    def answer(request: QueryRequest) -> MinimalAnswer:
-        """Retrieve sources and generate an answer."""
-        mode = check_mode(request.mode)
-        try:
-            with lock:
-                return pipeline.answer(request.query.strip(), request.k, mode)
-        except (InputError, RuntimeError) as error:
-            raise HTTPException(status_code=503, detail=str(error))
-
-    @app.get("/modes")
-    def modes() -> List[str]:
-        """List the retrieval modes."""
-        return list(MODES)
 
     def corpus_text(path: str) -> str:
         """Read a corpus file, refusing anything outside the raw corpus."""
@@ -273,10 +219,10 @@ def create_app(
     def learn_files(q: str = "", limit: int = 30) -> List[str]:
         """Indexed corpus files whose path contains ``q``."""
         try:
-            hashes = pipeline.retriever.manifest.file_hashes
+            paths = pipeline.retriever.file_paths
         except InputError as error:
             raise HTTPException(status_code=503, detail=str(error))
-        return corpus_files(hashes, q, max(1, min(limit, 100)))
+        return corpus_files(paths, q, max(1, min(limit, 100)))
 
     @app.post("/learn/tokenize", response_model=List[WordTokens])
     def learn_tokenize(request: TextRequest) -> List[WordTokens]:
@@ -308,10 +254,9 @@ def create_app(
     @app.post("/learn/prompt", response_model=PromptPreview)
     def learn_prompt(request: QueryRequest) -> PromptPreview:
         """Build the exact prompt the model would receive."""
-        mode = check_mode(request.mode)
         try:
             with lock:
-                hits = pipeline.search(request.query.strip(), request.k, mode)
+                hits = pipeline.search(request.query.strip(), request.k)
                 return preview_prompt(
                     pipeline.generator, request.query.strip(), hits
                 )
@@ -326,7 +271,6 @@ def create_app(
     @app.post("/evaluate", response_model=EvaluateResponse)
     def evaluate(request: EvaluateRequest) -> EvaluateResponse:
         """Search every question of a dataset and score it against truth."""
-        mode = check_mode(request.mode)
         if request.dataset not in dataset_names():
             raise HTTPException(
                 status_code=404, detail=f"Unknown dataset: {request.dataset}"
@@ -337,10 +281,7 @@ def create_app(
                 answered_directory / request.dataset, RagDataset
             )
             with lock:
-                questions = _score_questions(
-                    pipeline, dataset, request.k, mode
-                )
-                pipeline.cache.save()
+                questions = _score_questions(pipeline, dataset, request.k)
         except (InputError, RuntimeError) as error:
             raise HTTPException(status_code=503, detail=str(error))
         recall = {
@@ -353,7 +294,6 @@ def create_app(
         return EvaluateResponse(
             dataset=request.dataset,
             k=request.k,
-            mode=mode,
             seconds=round(time.perf_counter() - started, 3),
             recall=recall,
             questions=questions,
@@ -361,14 +301,12 @@ def create_app(
 
     @app.post("/index")
     def build_index(request: IndexRequest) -> Dict[str, Any]:
-        """Rebuild the index, or update only the changed files."""
+        """Rebuild the index from the raw corpus."""
         started = time.perf_counter()
         try:
             with lock:
                 manifest = pipeline.index(
-                    max_chunk_size=request.max_chunk_size,
-                    incremental=request.incremental,
-                    semantic=request.semantic,
+                    max_chunk_size=request.max_chunk_size
                 )
         except (InputError, RuntimeError) as error:
             raise HTTPException(status_code=503, detail=str(error))
@@ -376,22 +314,14 @@ def create_app(
             "chunks": manifest.chunk_count,
             "files": manifest.file_count,
             "max_chunk_size": manifest.max_chunk_size,
-            "semantic": manifest.semantic_model,
             "seconds": round(time.perf_counter() - started, 2),
         }
-
-    @app.post("/cache/clear")
-    def clear_cache() -> Dict[str, str]:
-        """Empty the on-disk query cache."""
-        with lock:
-            pipeline.cache.clear()
-        return {"status": "cleared"}
 
     return app
 
 
 def _score_questions(
-    pipeline: RagPipeline, dataset: RagDataset, k: int, mode: str
+    pipeline: RagPipeline, dataset: RagDataset, k: int
 ) -> List[QuestionResult]:
     """Search each answered question and record where its sources rank."""
     ks = cutoffs(k)
@@ -399,7 +329,7 @@ def _score_questions(
     for question in dataset.rag_questions:
         if not isinstance(question, AnsweredQuestion):
             continue
-        hits = pipeline.search(question.question, k, mode)
+        hits = pipeline.search(question.question, k)
         retrieved = [hit.to_minimal() for hit in hits]
         results.append(
             QuestionResult(

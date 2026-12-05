@@ -15,7 +15,6 @@ def main(
     port: int = 8000,
     raw_directory: str = "data/raw",
     processed_directory: str = "data/processed",
-    cache_directory: str = "data/cache",
     datasets_directory: str = "data/datasets",
 ) -> None:
     """Serve the workbench at http://host:port/.
@@ -25,7 +24,6 @@ def main(
         port: TCP port to listen on.
         raw_directory: Corpus root.
         processed_directory: Index directory.
-        cache_directory: Query cache directory.
         datasets_directory: Folder holding ``AnsweredQuestions/*.json``.
     """
     if not isinstance(port, int) or isinstance(port, bool) or port < 1:
@@ -35,7 +33,6 @@ def main(
     pipeline = RagPipeline(
         raw_directory=raw_directory,
         processed_directory=processed_directory,
-        cache_directory=cache_directory,
     )
     serve(pipeline, str(host), port, datasets_directory)
 

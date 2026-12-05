@@ -7,7 +7,6 @@ from typing import Dict, List, Optional
 
 from tqdm import tqdm
 
-from src.cache import QueryCache
 from src.evaluation import DEFAULT_KS, evaluate_recall, validate_results
 from src.generation import Generator
 from src.index import Indexer, IndexStore
@@ -32,8 +31,6 @@ class RagPipeline:
     Args:
         raw_directory: Corpus root (``data/raw``).
         processed_directory: Index directory (``data/processed``).
-        cache_directory: Where the query cache lives.
-        use_cache: Whether query results are cached on disk.
         model_name: Language model used for answers.
     """
 
@@ -41,18 +38,13 @@ class RagPipeline:
         self,
         raw_directory: str | Path = "data/raw",
         processed_directory: str | Path = "data/processed",
-        cache_directory: str | Path = "data/cache",
-        use_cache: bool = True,
         model_name: str = "Qwen/Qwen3-0.6B",
     ) -> None:
         self.raw_directory = Path(raw_directory)
         self.processed_directory = Path(processed_directory)
-        self.cache_directory = Path(cache_directory)
-        self.use_cache = use_cache
         self.model_name = model_name
         self._retriever: Optional[Retriever] = None
         self._generator: Optional[Generator] = None
-        self._cache: Optional[QueryCache] = None
 
     # -- components ------------------------------------------------------
 
@@ -79,39 +71,13 @@ class RagPipeline:
             self._generator = Generator(model_name=self.model_name)
         return self._generator
 
-    @property
-    def cache(self) -> QueryCache:
-        """The query cache."""
-        if self._cache is None:
-            self._cache = QueryCache(
-                self.cache_directory / "queries.json", enabled=self.use_cache
-            )
-        return self._cache
-
-    def index_fingerprint(self) -> str:
-        """A string that changes whenever the index is rebuilt."""
-        manifest = self.retriever.manifest
-        return (
-            f"{manifest.chunk_count}:{manifest.file_count}:"
-            f"{manifest.max_chunk_size}:{manifest.semantic_model}"
-        )
-
     # -- indexing --------------------------------------------------------
 
-    def index(
-        self,
-        max_chunk_size: int = 2000,
-        incremental: bool = False,
-        semantic: bool = False,
-        semantic_model: Optional[str] = None,
-    ) -> IndexManifest:
-        """Build (or update) the index from the raw corpus.
+    def index(self, max_chunk_size: int = 2000) -> IndexManifest:
+        """Build the index from the raw corpus.
 
         Args:
             max_chunk_size: Maximum chunk size in characters.
-            incremental: Re-index only changed files when possible.
-            semantic: Also build the dense embedding index (bonus).
-            semantic_model: Sentence encoder used for embeddings.
 
         Returns:
             The manifest of the written index.
@@ -123,55 +89,23 @@ class RagPipeline:
         indexer = Indexer(
             self.raw_directory, self.processed_directory, max_chunk_size
         )
-        manifest = indexer.update() if incremental else indexer.build()
+        manifest = indexer.build()
         self._retriever = None
-        self.cache.clear()
-        if semantic:
-            manifest = self._build_semantic(indexer.store, semantic_model)
-        return manifest
-
-    def _build_semantic(
-        self, store: IndexStore, model_name: Optional[str]
-    ) -> IndexManifest:
-        """Embed every chunk and persist the dense index."""
-        from src.index.indexer import index_text_for
-        from src.index.semantic import DEFAULT_MODEL, build_embeddings
-
-        name = model_name or DEFAULT_MODEL
-        chunks = store.load_chunks()
-        texts = [index_text_for(chunk, path_weight=1) for chunk in chunks]
-        embeddings = build_embeddings(texts, name)
-        store.save_embeddings(embeddings)
-        manifest = store.load_manifest()
-        manifest.semantic_model = name
-        store.save(
-            chunks, store.load_term_frequencies(), store.load_vocabulary(),
-            manifest,
-        )
         return manifest
 
     # -- retrieval -------------------------------------------------------
 
-    def search(
-        self, query: str, k: int, mode: str = "lexical"
-    ) -> List[ScoredSource]:
-        """Retrieve the top-``k`` sources for one query (cached)."""
+    def search(self, query: str, k: int) -> List[ScoredSource]:
+        """Retrieve the top-``k`` sources for one query."""
         if k <= 0 or not query.strip():
             return []
-        key = QueryCache.key(query, k, mode, self.index_fingerprint())
-        cached = self.cache.get(key)
-        if cached is not None:
-            return cached
-        results = self.retriever.search(query, k, mode)
-        self.cache.put(key, results)
-        return results
+        return self.retriever.search(query, k)
 
     def search_dataset(
         self,
         dataset_path: str | Path,
         k: int,
         save_directory: str | Path,
-        mode: str = "lexical",
     ) -> Path:
         """Search every question of a dataset and write the results.
 
@@ -183,7 +117,7 @@ class RagPipeline:
         for question in tqdm(
             dataset.rag_questions, desc="Searching", unit="question"
         ):
-            hits = self.search(question.question, k, mode)
+            hits = self.search(question.question, k)
             entries.append(
                 MinimalSearchResults(
                     question_id=question.question_id,
@@ -200,18 +134,14 @@ class RagPipeline:
                     ],
                 )
             )
-        self.cache.save()
         results = StudentSearchResults(search_results=entries, k=k)
         return save_model(save_directory, Path(dataset_path).name, results)
 
     # -- generation ------------------------------------------------------
 
-    def answer(
-        self, query: str, k: int, mode: str = "lexical"
-    ) -> MinimalAnswer:
+    def answer(self, query: str, k: int) -> MinimalAnswer:
         """Retrieve sources for a query and generate an answer."""
-        hits = self.search(query, k, mode)
-        self.cache.save()
+        hits = self.search(query, k)
         text = self.generator.answer(query, hits)
         return MinimalAnswer(
             question=query,
@@ -243,7 +173,7 @@ class RagPipeline:
         """
         results = load_model(student_search_results_path, StudentSearchResults)
         answers: List[MinimalAnswer] = []
-        file_cache: Dict[str, Optional[str]] = {}
+        file_texts: Dict[str, Optional[str]] = {}
         for entry in tqdm(
             results.search_results, desc="Answering", unit="question"
         ):
@@ -256,7 +186,7 @@ class RagPipeline:
                     first_character_index=source.first_character_index,
                     last_character_index=source.last_character_index,
                     score=0.0,
-                    text=self._span_text(source, file_cache),
+                    text=self._span_text(source, file_texts),
                 )
                 for source in sources
             ]
@@ -278,16 +208,16 @@ class RagPipeline:
         )
 
     def _span_text(
-        self, source: MinimalSource, file_cache: Dict[str, Optional[str]]
+        self, source: MinimalSource, file_texts: Dict[str, Optional[str]]
     ) -> str:
-        """Read the text of a source span from disk (cached per file)."""
-        if source.file_path not in file_cache:
+        """Read the text of a source span from disk (each file read once)."""
+        if source.file_path not in file_texts:
             try:
                 with open(source.file_path, "r", encoding="utf-8") as f:
-                    file_cache[source.file_path] = f.read()
+                    file_texts[source.file_path] = f.read()
             except (OSError, UnicodeDecodeError):
-                file_cache[source.file_path] = None
-        content = file_cache[source.file_path]
+                file_texts[source.file_path] = None
+        content = file_texts[source.file_path]
         if content is None:
             return ""
         return content[

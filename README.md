@@ -45,8 +45,6 @@ this repository.
 
 ```sh
 make install            # uv sync
-# optional, for the semantic / hybrid retrieval bonus:
-uv sync --extra semantic
 ```
 
 ### Makefile targets
@@ -68,18 +66,16 @@ Every command runs as `uv run python -m src <command> [options]`.
 
 | Command | Options | Purpose |
 |---------|---------|---------|
-| `index` | `--max_chunk_size <int>` (default 2000), `--incremental`, `--semantic` | Ingest `data/raw/` and write the index to `data/processed/` |
-| `search <query>` | `--k <int>`, `--mode lexical\|semantic\|hybrid`, `--as_json` | Top-k sources for one query |
-| `search_dataset` | `--dataset_path`, `--k`, `--save_directory`, `--mode` | Search a whole dataset, write a `StudentSearchResults` JSON |
-| `answer <query>` | `--k <int>`, `--mode`, `--as_json` | Retrieve and answer one query |
+| `index` | `--max_chunk_size <int>` (default 2000) | Ingest `data/raw/` and write the index to `data/processed/` |
+| `search <query>` | `--k <int>`, `--as_json` | Top-k sources for one query |
+| `search_dataset` | `--dataset_path`, `--k`, `--save_directory` | Search a whole dataset, write a `StudentSearchResults` JSON |
+| `answer <query>` | `--k <int>`, `--as_json` | Retrieve and answer one query |
 | `answer_dataset` | `--student_search_results_path`, `--save_directory`, `--max_sources` | Answer every question of a results file, write a `StudentSearchResultsAndAnswer` JSON |
 | `evaluate` | `--student_search_results_path`, `--dataset_path`, `--max_context_length` | Recall@1/3/5/10 against a ground-truth dataset |
 | `serve` | `--host`, `--port` | Local HTTP API (bonus) |
-| `clear_cache` | | Drop the on-disk query cache (bonus) |
 
 Global options go before the command and select the directories:
-`--raw_directory`, `--processed_directory`, `--cache_directory`,
-`--use_cache`, `--model_name`.
+`--raw_directory`, `--processed_directory`, `--model_name`.
 
 Output files are named after the input file and written into
 `--save_directory`, so scope that directory by dataset
@@ -148,16 +144,14 @@ src/
 │   ├── markdown.py    heading/paragraph chunking of .md / .txt files
 │   └── base.py        line splitting, span packing, strategy selection
 ├── index/
-│   ├── indexer.py     corpus walk, chunking, full and incremental builds
+│   ├── indexer.py     corpus walk, chunking, index build
 │   ├── bm25.py        sparse term-frequency matrix -> BM25 weights
-│   ├── store.py       persistence under data/processed/
-│   └── semantic.py    MiniLM embeddings (bonus)
+│   └── store.py       persistence under data/processed/
 ├── retrieval/
-│   └── retriever.py   lexical / semantic / hybrid (RRF) search
+│   └── retriever.py   BM25 search over the persisted index
 ├── generation/
 │   └── generator.py   Qwen3-0.6B prompt building and decoding
 ├── evaluation.py      recall@k with the IoU >= 0.05 rule
-├── cache.py           on-disk query cache (bonus)
 ├── io_utils.py        JSON loading with distinct error messages
 └── api.py             FastAPI app (bonus)
 ```
@@ -234,10 +228,6 @@ so a nonsensical query yields an empty list. The result is the chunk span
 converted to a `MinimalSource`; file paths are the corpus paths verbatim
 (`data/raw/vllm-0.10.1/...`).
 
-Bonus modes: `--mode semantic` ranks by cosine similarity of
-`all-MiniLM-L6-v2` embeddings; `--mode hybrid` fuses the BM25 and semantic
-rankings with reciprocal rank fusion (`1 / (60 + rank)`).
-
 ## Performance analysis
 
 Measured on an Apple Silicon laptop with the public datasets, `k = 10`,
@@ -251,7 +241,6 @@ Measured on an Apple Silicon laptop with the public datasets, `k = 10`,
 | Metric | Value | Limit |
 |--------|------:|------:|
 | Indexing (1179 files, 11 582 chunks) | ~4.5 s | 5 min |
-| Indexing with semantic embeddings | ~85 s | 5 min |
 | Index load | ~0.1 s | |
 | Retrieval, 199 questions | ~0.1 s | 90 s for 200 |
 | Answer generation (Qwen3-0.6B, 5 sources, MPS) | ~4 s / question (100 docs questions in 6 min 14 s) | |
@@ -267,8 +256,6 @@ Effect of the parameters (recall@5, docs / code):
 | no file path in the indexed text | 0.84 | 0.72 |
 | file path once | 0.86 | 0.82 |
 | **file path twice (default)** | **0.88** | **0.85** |
-| semantic only (MiniLM) | 0.66 | 0.58 |
-| hybrid (RRF of BM25 + MiniLM) | 0.85 | 0.79 |
 
 Smaller chunks keep the IoU with the reference span high but split the
 vocabulary of a function across several documents, which hurts BM25.
@@ -287,8 +274,11 @@ questions (+13 points): many questions name the module they ask about.
   the same identifier from dominating.
 - **Own sparse implementation**: a CSR term-frequency matrix is ~1.5 MB on
   disk, loads in 0.1 s, and weight computation is a few numpy operations.
-  Storing counts rather than weights also makes incremental indexing a row
-  replacement.
+- **Lexical only**: an earlier version also tried `all-MiniLM-L6-v2`
+  embeddings. Alone they reached 0.66 / 0.58 recall@5 (docs / code), and
+  fused with BM25 0.85 / 0.79, both below BM25 alone: questions often quote
+  identifiers verbatim, which exact term matching handles best. They were
+  dropped to keep the system small.
 - **Spans, not text, are the contract**: results carry only file path and
   character offsets; `answer_dataset` re-reads the text from disk, so it
   works on any results file, even one produced by another retriever.
@@ -303,7 +293,7 @@ questions (+13 points): many questions name the module they ask about.
   gives distinct messages for a missing file, a directory, non-UTF-8 content,
   an empty file, invalid JSON and a schema mismatch. `__main__` converts any
   exception into `Error: ...` on stderr with exit code 1; empty queries,
-  `k = 0`, unknown modes, `--k abc` and `--max_chunk_size 5000` are rejected
+  `k = 0`, `--k abc` and `--max_chunk_size 5000` are rejected
   or produce an empty result, never a traceback.
 - **Excluded directories**: `tests/`, `benchmarks/`, `.buildkite/` and
   `.github/` are skipped; they double the corpus and only add near-duplicate
@@ -333,22 +323,22 @@ questions (+13 points): many questions name the module they ask about.
 
 ## Bonus
 
-All five bonuses are implemented:
+One bonus is implemented: the **local HTTP API**. `serve --port 8000` (or
+`make serve`) starts a FastAPI app (`src/api.py`) with:
 
-1. **Semantic embeddings**: `index --semantic True` embeds every chunk with
-   `sentence-transformers/all-MiniLM-L6-v2` (`data/processed/embeddings.npy`);
-   `search --mode semantic`. Requires `uv sync --extra semantic`.
-2. **Hybrid retrieval**: `search --mode hybrid` merges BM25 and semantic
-   rankings with reciprocal rank fusion.
-3. **Incremental indexing**: `index --incremental True` hashes every file,
-   re-chunks only new or modified files, drops deleted ones, and stacks the
-   kept term-frequency rows with the new ones.
-4. **Caching**: query results are cached in `data/cache/queries.json`, keyed
-   by query, k, mode and an index fingerprint (cleared on every rebuild);
-   `clear_cache` empties it, `--use_cache False` disables it.
-5. **Local HTTP API**: `serve --port 8000` (or `make serve`) starts a
-   FastAPI app with `GET /health`, `GET /modes`, `POST /search` and
-   `POST /answer` (`{"query": "...", "k": 5, "mode": "lexical"}`).
+| Endpoint | Body | Returns |
+|----------|------|---------|
+| `GET /health` | | Index statistics (`chunks`, `files`) |
+| `POST /search` | `{"query": "...", "k": 5}` | A `MinimalSearchResults` |
+| `POST /answer` | `{"query": "...", "k": 5}` | A `MinimalAnswer` |
+
+An empty query or a negative `k` is rejected with HTTP 422; a missing index
+gives HTTP 503.
+
+```sh
+curl -s localhost:8000/search -H 'content-type: application/json' \
+  -d '{"query": "How do I load a LoRA adapter?", "k": 3}'
+```
 
 ## Workbench (extra)
 
@@ -384,11 +374,8 @@ assets).
   Beyond* (2009).
 - Lewis et al., *Retrieval-Augmented Generation for Knowledge-Intensive NLP
   Tasks* (2020).
-- Cormack et al., *Reciprocal Rank Fusion outperforms Condorcet and
-  individual Rank Learning Methods* (2009).
 - [Qwen3 model card](https://huggingface.co/Qwen/Qwen3-0.6B) and the
   Transformers chat-template documentation.
-- [Sentence-Transformers documentation](https://www.sbert.net/).
 - [Python Fire](https://google.github.io/python-fire/),
   [pydantic](https://docs.pydantic.dev/), [uv](https://docs.astral.sh/uv/).
 
