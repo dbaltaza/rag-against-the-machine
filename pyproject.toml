@@ -30,7 +30,6 @@ dev = [
 default-groups = ["dev"]
 
 [tool.mypy]
-python_version = "3.10"
 exclude = ["^data/", "^moulinette/", "^\\.venv/"]
 
 [[tool.mypy.overrides]]
