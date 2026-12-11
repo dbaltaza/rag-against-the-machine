@@ -7,14 +7,18 @@ from typing import Dict, List, Optional
 
 from tqdm import tqdm
 
-from src.cache import QueryCache
 from src.evaluation import DEFAULT_KS, evaluate_recall, validate_results
 from src.generation import Generator
-from src.index import Indexer, IndexStore
-from src.index.store import IndexError_
-from src.io_utils import InputError, load_model, save_model
+from src.index import Index, build_index
+from src.io_utils import (
+    PROJECT_ROOT,
+    InputError,
+    load_model,
+    project_relative_path,
+    save_model,
+)
 from src.models import (
-    IndexManifest,
+    MAX_CONTEXT_LENGTH,
     MinimalAnswer,
     MinimalSearchResults,
     MinimalSource,
@@ -23,7 +27,6 @@ from src.models import (
     StudentSearchResults,
     StudentSearchResultsAndAnswer,
 )
-from src.retrieval import Retriever
 
 
 class RagPipeline:
@@ -32,8 +35,6 @@ class RagPipeline:
     Args:
         raw_directory: Corpus root (``data/raw``).
         processed_directory: Index directory (``data/processed``).
-        cache_directory: Where the query cache lives.
-        use_cache: Whether query results are cached on disk.
         model_name: Language model used for answers.
     """
 
@@ -41,36 +42,22 @@ class RagPipeline:
         self,
         raw_directory: str | Path = "data/raw",
         processed_directory: str | Path = "data/processed",
-        cache_directory: str | Path = "data/cache",
-        use_cache: bool = True,
         model_name: str = "Qwen/Qwen3-0.6B",
     ) -> None:
         self.raw_directory = Path(raw_directory)
         self.processed_directory = Path(processed_directory)
-        self.cache_directory = Path(cache_directory)
-        self.use_cache = use_cache
         self.model_name = model_name
-        self._retriever: Optional[Retriever] = None
+        self._index: Optional[Index] = None
         self._generator: Optional[Generator] = None
-        self._cache: Optional[QueryCache] = None
 
     # -- components ------------------------------------------------------
 
     @property
-    def retriever(self) -> Retriever:
-        """The retriever, loaded on first access."""
-        if self._retriever is None:
-            store = IndexStore(self.processed_directory)
-            if not store.exists():
-                raise InputError(
-                    f"No index found under {self.processed_directory}: "
-                    "run 'index' first"
-                )
-            try:
-                self._retriever = Retriever(self.processed_directory)
-            except IndexError_ as error:
-                raise InputError(f"Corrupted index: {error}") from error
-        return self._retriever
+    def index(self) -> Index:
+        """The Index, loaded from disk on first access."""
+        if self._index is None:
+            self._index = Index.load(self.processed_directory)
+        return self._index
 
     @property
     def generator(self) -> Generator:
@@ -79,99 +66,39 @@ class RagPipeline:
             self._generator = Generator(model_name=self.model_name)
         return self._generator
 
-    @property
-    def cache(self) -> QueryCache:
-        """The query cache."""
-        if self._cache is None:
-            self._cache = QueryCache(
-                self.cache_directory / "queries.json", enabled=self.use_cache
-            )
-        return self._cache
-
-    def index_fingerprint(self) -> str:
-        """A string that changes whenever the index is rebuilt."""
-        manifest = self.retriever.manifest
-        return (
-            f"{manifest.chunk_count}:{manifest.file_count}:"
-            f"{manifest.max_chunk_size}:{manifest.semantic_model}"
-        )
-
     # -- indexing --------------------------------------------------------
 
-    def index(
-        self,
-        max_chunk_size: int = 2000,
-        incremental: bool = False,
-        semantic: bool = False,
-        semantic_model: Optional[str] = None,
-    ) -> IndexManifest:
-        """Build (or update) the index from the raw corpus.
+    def build_index(self, max_chunk_size: int = 2000) -> Index:
+        """Build the Index from the raw corpus, save it and keep it.
 
         Args:
             max_chunk_size: Maximum chunk size in characters.
-            incremental: Re-index only changed files when possible.
-            semantic: Also build the dense embedding index (bonus).
-            semantic_model: Sentence encoder used for embeddings.
 
         Returns:
-            The manifest of the written index.
+            The new Index, already written under ``processed_directory``.
         """
         if not self.raw_directory.is_dir():
             raise InputError(
                 f"Raw corpus directory not found: {self.raw_directory}"
             )
-        indexer = Indexer(
-            self.raw_directory, self.processed_directory, max_chunk_size
-        )
-        manifest = indexer.update() if incremental else indexer.build()
-        self._retriever = None
-        self.cache.clear()
-        if semantic:
-            manifest = self._build_semantic(indexer.store, semantic_model)
-        return manifest
-
-    def _build_semantic(
-        self, store: IndexStore, model_name: Optional[str]
-    ) -> IndexManifest:
-        """Embed every chunk and persist the dense index."""
-        from src.index.indexer import index_text_for
-        from src.index.semantic import DEFAULT_MODEL, build_embeddings
-
-        name = model_name or DEFAULT_MODEL
-        chunks = store.load_chunks()
-        texts = [index_text_for(chunk, path_weight=1) for chunk in chunks]
-        embeddings = build_embeddings(texts, name)
-        store.save_embeddings(embeddings)
-        manifest = store.load_manifest()
-        manifest.semantic_model = name
-        store.save(
-            chunks, store.load_term_frequencies(), store.load_vocabulary(),
-            manifest,
-        )
-        return manifest
+        index = build_index(self.raw_directory, max_chunk_size)
+        index.save(self.processed_directory)
+        self._index = index
+        return index
 
     # -- retrieval -------------------------------------------------------
 
-    def search(
-        self, query: str, k: int, mode: str = "lexical"
-    ) -> List[ScoredSource]:
-        """Retrieve the top-``k`` sources for one query (cached)."""
+    def search(self, query: str, k: int) -> List[ScoredSource]:
+        """Retrieve the top-``k`` sources for one query."""
         if k <= 0 or not query.strip():
             return []
-        key = QueryCache.key(query, k, mode, self.index_fingerprint())
-        cached = self.cache.get(key)
-        if cached is not None:
-            return cached
-        results = self.retriever.search(query, k, mode)
-        self.cache.put(key, results)
-        return results
+        return self.index.search(query, k)
 
     def search_dataset(
         self,
         dataset_path: str | Path,
         k: int,
         save_directory: str | Path,
-        mode: str = "lexical",
     ) -> Path:
         """Search every question of a dataset and write the results.
 
@@ -183,46 +110,26 @@ class RagPipeline:
         for question in tqdm(
             dataset.rag_questions, desc="Searching", unit="question"
         ):
-            hits = self.search(question.question, k, mode)
+            hits = self.search(question.question, k)
             entries.append(
                 MinimalSearchResults(
                     question_id=question.question_id,
                     question=question.question,
-                    retrieved_sources=[
-                        MinimalSource(**hit.model_dump(
-                            include={
-                                "file_path",
-                                "first_character_index",
-                                "last_character_index",
-                            }
-                        ))
-                        for hit in hits
-                    ],
+                    retrieved_sources=[hit.to_minimal() for hit in hits],
                 )
             )
-        self.cache.save()
         results = StudentSearchResults(search_results=entries, k=k)
         return save_model(save_directory, Path(dataset_path).name, results)
 
     # -- generation ------------------------------------------------------
 
-    def answer(
-        self, query: str, k: int, mode: str = "lexical"
-    ) -> MinimalAnswer:
+    def answer(self, query: str, k: int) -> MinimalAnswer:
         """Retrieve sources for a query and generate an answer."""
-        hits = self.search(query, k, mode)
-        self.cache.save()
+        hits = self.search(query, k)
         text = self.generator.answer(query, hits)
         return MinimalAnswer(
             question=query,
-            retrieved_sources=[
-                MinimalSource(
-                    file_path=hit.file_path,
-                    first_character_index=hit.first_character_index,
-                    last_character_index=hit.last_character_index,
-                )
-                for hit in hits
-            ],
+            retrieved_sources=[hit.to_minimal() for hit in hits],
             answer=text,
             question_id=_new_id(),
         )
@@ -235,38 +142,41 @@ class RagPipeline:
     ) -> Path:
         """Generate an answer for every entry of a search results file.
 
-        Chunk texts are re-read from the corpus files using the spans, so
-        the file can come from any retriever.
+        Validate every source against the configured corpus before
+        generation. Read each corpus file once.
 
         Returns:
             The path of the written StudentSearchResultsAndAnswer file.
         """
         results = load_model(student_search_results_path, StudentSearchResults)
-        answers: List[MinimalAnswer] = []
-        file_cache: Dict[str, Optional[str]] = {}
-        for entry in tqdm(
-            results.search_results, desc="Answering", unit="question"
-        ):
-            sources = entry.retrieved_sources
-            if max_sources is not None:
-                sources = sources[:max_sources]
-            scored = [
-                ScoredSource(
-                    file_path=source.file_path,
-                    first_character_index=source.first_character_index,
-                    last_character_index=source.last_character_index,
-                    score=0.0,
-                    text=self._span_text(source, file_cache),
-                )
-                for source in sources
+        problems = validate_results(results, MAX_CONTEXT_LENGTH)
+        if problems:
+            raise InputError(f"Invalid search results: {problems[0]}")
+
+        corpus_root = self.raw_directory.resolve()
+        file_texts: Dict[str, str] = {}
+        source_batches = [
+            [
+                self._read_source(source, corpus_root, file_texts)
+                for source in entry.retrieved_sources
             ]
-            scored = [source for source in scored if source.text]
-            text = self.generator.answer(entry.question, scored)
+            for entry in results.search_results
+        ]
+        answers: List[MinimalAnswer] = []
+        for entry, sources in tqdm(
+            zip(results.search_results, source_batches),
+            total=len(results.search_results),
+            desc="Answering",
+            unit="question",
+        ):
+            text = self.generator.answer(entry.question, sources[:max_sources])
             answers.append(
                 MinimalAnswer(
                     question_id=entry.question_id,
                     question=entry.question,
-                    retrieved_sources=entry.retrieved_sources,
+                    retrieved_sources=[
+                        source.to_minimal() for source in sources
+                    ],
                     answer=text,
                 )
             )
@@ -277,22 +187,41 @@ class RagPipeline:
             save_directory, Path(student_search_results_path).name, output
         )
 
-    def _span_text(
-        self, source: MinimalSource, file_cache: Dict[str, Optional[str]]
-    ) -> str:
-        """Read the text of a source span from disk (cached per file)."""
-        if source.file_path not in file_cache:
+    def _read_source(
+        self, source: MinimalSource, corpus_root: Path,
+        file_texts: Dict[str, str],
+    ) -> ScoredSource:
+        """Read a validated span from a file inside the corpus."""
+        path = PROJECT_ROOT / source.file_path
+        if source.file_path not in file_texts:
             try:
-                with open(source.file_path, "r", encoding="utf-8") as f:
-                    file_cache[source.file_path] = f.read()
-            except (OSError, UnicodeDecodeError):
-                file_cache[source.file_path] = None
-        content = file_cache[source.file_path]
-        if content is None:
-            return ""
-        return content[
-            source.first_character_index:source.last_character_index
-        ]
+                target = path.resolve(strict=True)
+                if not target.is_relative_to(corpus_root):
+                    raise InputError(f"Source is outside the corpus: {path}")
+                if not target.is_file():
+                    raise InputError(f"Source is not a file: {path}")
+                file_texts[source.file_path] = target.read_text(
+                    encoding="utf-8"
+                )
+            except (OSError, RuntimeError, ValueError) as error:
+                raise InputError(
+                    f"Cannot read source {source.file_path}: {error}"
+                ) from error
+        content = file_texts[source.file_path]
+        start = source.first_character_index
+        end = source.last_character_index
+        if end > len(content):
+            raise InputError(
+                f"Source span {start}:{end} exceeds the file length "
+                f"({len(content)}): {source.file_path}"
+            )
+        return ScoredSource(
+            file_path=project_relative_path(path),
+            first_character_index=start,
+            last_character_index=end,
+            score=0.0,
+            text=content[start:end],
+        )
 
     # -- evaluation ------------------------------------------------------
 
@@ -300,7 +229,7 @@ class RagPipeline:
         self,
         student_search_results_path: str | Path,
         dataset_path: str | Path,
-        max_context_length: int = 2000,
+        max_context_length: int = MAX_CONTEXT_LENGTH,
     ) -> Dict[int, float]:
         """Validate a results file and compute recall@k against a dataset.
 

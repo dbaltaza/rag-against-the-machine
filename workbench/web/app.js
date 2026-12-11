@@ -169,12 +169,11 @@
     let current = value;
     const buttons = options.map(([v, text]) => h('button', {
       type: 'button', 'aria-pressed': String(v === value),
-      onclick: () => { if (buttons.find((b) => b.dataset.v === String(v)).disabled) return; current = v; buttons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === String(v)))); onChange(v); }
+      onclick: () => { current = v; buttons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === String(v)))); onChange(v); }
     }, text));
     buttons.forEach((b, i) => { b.dataset.v = String(options[i][0]); });
     box.append(...buttons);
     box.value = () => current;
-    box.disable = (v, off) => { const b = buttons.find((x) => x.dataset.v === String(v)); if (b) { b.disabled = off; b.title = off ? 'Build the index with embeddings first (Lab › Index)' : ''; } };
     return box;
   }
   function slider(label, min, max, step, value, color, onInput) {
@@ -260,9 +259,9 @@
       ['src/models.py', 'The pydantic models from the subject, plus Chunk and ScoredSource.'],
       ['src/chunking/', 'Python chunking with ast, Markdown chunking on headings.'],
       ['src/tokenizer.py', 'Turns text into terms, splitting identifiers.'],
-      ['src/index/indexer.py', 'Walks the corpus, builds or updates the index.'],
+      ['src/index/indexer.py', 'Walks the corpus and builds the Index.'],
       ['src/index/bm25.py', 'Sparse term counts and BM25 weights.'],
-      ['src/retrieval/retriever.py', 'Lexical, semantic and hybrid search.'],
+      ['src/index/index.py', 'The Index: BM25 search, and saving and loading data/processed/.'],
       ['src/generation/generator.py', 'Prompt building and Qwen3 decoding.'],
       ['src/evaluation.py', 'IoU and recall@k, the same rules as the moulinette.'],
       ['src/api.py', 'This workbench’s server and the bonus HTTP API.']
@@ -287,8 +286,8 @@
       qa([
         ['Explain RAG in one sentence.', '<p>Instead of retraining a model to know a codebase, you search the codebase at question time and give the model the few relevant snippets to answer from.</p>'],
         ['Why not give the model the whole repository?', '<p>It doesn’t fit: vLLM is thousands of files, and Qwen3-0.6B only gets your 3,000-token source budget. Even a model with a huge context answers worse when the evidence is buried in noise. Retrieval picks the 2 or 3 snippets that matter.</p>'],
-        ['Why a lexical method instead of embeddings?', '<p>The subject requires TF-IDF or BM25, and code questions often quote identifiers verbatim, which exact term matching handles well. Your README measured it: BM25 alone reaches 0.88 on docs and 0.85 on code, MiniLM embeddings alone 0.66 and 0.58, and the hybrid 0.85 and 0.79.</p>'],
-        ['What is saved in data/processed/?', '<p><code>chunks.jsonl</code> (every chunk’s path, offsets and text), <code>term_frequencies.npz</code> (a sparse chunks × terms count matrix), <code>vocabulary.json</code> (term → column) and <code>manifest.json</code> (sizes, counts and a hash of every file, used for incremental indexing).</p>'],
+        ['Why a lexical method instead of embeddings?', '<p>The subject requires TF-IDF or BM25, and code questions often quote identifiers verbatim, which exact term matching handles well. Your README measured it: BM25 reaches 0.88 on docs and 0.85 on code. An earlier test with MiniLM embeddings scored lower (0.66 and 0.58), so the project keeps BM25 only.</p>'],
+        ['What is saved in data/processed/?', '<p><code>chunks.jsonl</code> (every chunk’s path, offsets and text), <code>term_frequencies.npz</code> (a sparse chunks × terms count matrix), <code>vocabulary.json</code> (term → column) and <code>manifest.json</code> (chunk size and counts).</p>'],
         ['Which command does the evaluator run first?', '<p>The reference script runs <code>uv sync</code>, then <code>index</code>, <code>search_dataset</code> into a folder scoped by dataset, and the moulinette’s <code>evaluate_student_search_results</code> on that file. The path layout in the README must match for it to work.</p>']
       ]),
       nextNav('overview'));
@@ -725,7 +724,7 @@
         const names = await api('/datasets');
         const pick = (re) => names.find((x) => re.test(x));
         const runs = [['Docs', pick(/doc/i), 0.8], ['Code', pick(/code/i), 0.5]].filter((r) => r[1]);
-        const results = await Promise.all(runs.map(([, name]) => api('/evaluate', { dataset: name, k: 10, mode: 'lexical' })));
+        const results = await Promise.all(runs.map(([, name]) => api('/evaluate', { dataset: name, k: 10 })));
         scoreOut.replaceChildren(h('div', { class: 'tablewrap' }, h('table', { class: 'terms' },
           h('thead', null, h('tr', null, h('th', null, 'Dataset'), h('th', null, 'Questions'), ...['1', '3', '5', '10'].map((k) => h('th', null, `Recall@${k}`)), h('th', null, 'Target @5'))),
           h('tbody', null, results.map((r, i) => h('tr', null, h('td', null, runs[i][0]), h('td', null, String(r.questions.length)),
@@ -762,14 +761,14 @@
   // source file in the middle, and an inspector (why it ranked, answer,
   // prompt, chunk) on the right. State survives leaving the page.
   const WB = {
-    q: store.get('wb.q', ''), k: store.get('wb.k', 5), mode: store.get('wb.mode', 'lexical'),
+    q: store.get('wb.q', ''), k: store.get('wb.k', 5),
     hits: [], bm: null, sel: -1, refs: null, refQuestion: null,
     left: 'results', tab: store.get('wb.tab', 'why'),
     answers: new Map(), prompts: new Map(), searchMs: null,
     ds: store.get('wb.ds', null), dsData: null, dsFilter: 'all',
     boundaries: store.get('wb.bounds', false), history: store.get('wb.history', [])
   };
-  const keyOf = (q, k, mode) => `${mode}|${k}|${q}`;
+  const keyOf = (q, k) => `${k}|${q}`;
   const sameSpan = (a, b) => a.file_path === b.file_path && a.first_character_index === b.first_character_index && a.last_character_index === b.last_character_index;
   function iou(a, b) {
     if (a.file_path !== b.file_path) return 0;
@@ -790,15 +789,9 @@
     const kSel = h('select', { class: 'select', 'aria-label': 'Number of sources' }, [3, 5, 10, 20].map((v) => new Option(`Top ${v}`, String(v))));
     kSel.value = String(WB.k);
     kSel.addEventListener('change', () => { WB.k = Number(kSel.value); store.set('wb.k', WB.k); });
-    const mSeg = seg([['lexical', 'BM25'], ['semantic', 'Semantic'], ['hybrid', 'Hybrid']], WB.mode, (v) => { WB.mode = v; store.set('wb.mode', v); }, 'Retrieval mode');
-    whenHealth().then((hd) => {
-      const off = !hd.semantic;
-      mSeg.disable('semantic', off); mSeg.disable('hybrid', off);
-      if (off && WB.mode !== 'lexical') { WB.mode = 'lexical'; $$('button', mSeg).forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === 'lexical'))); }
-    });
     const searchBtn = h('button', { class: 'btn gray', type: 'button' }, 'Search');
     const answerBtn = h('button', { class: 'btn', type: 'button' }, 'Answer');
-    const toolbar = h('div', { class: 'wb-tool' }, sideBtn, wrap, kSel, mSeg, searchBtn, answerBtn);
+    const toolbar = h('div', { class: 'wb-tool' }, sideBtn, wrap, kSel, searchBtn, answerBtn);
 
     // ---- left pane
     const leftTabs = seg([['results', 'Results'], ['history', 'History'], ['dataset', 'Dataset']], WB.left, (v) => { WB.left = v; renderLeft(); }, 'Left pane');
@@ -834,8 +827,8 @@
       h('span', { class: 'wb-keys' }, h('kbd', null, '↑'), h('kbd', null, '↓'), ' results · ', h('kbd', null, 'Return'), ' search · ', h('kbd', null, '⌘ Return'), ' answer'));
     whenHealth().then((hd) => { sIndex.textContent = `${n0(hd.chunks)} chunks · ${n0(hd.vocabulary)} terms · max ${n0(hd.max_chunk_size)} chars`; });
     function renderStatus() {
-      sSearch.textContent = WB.searchMs === null ? 'No search yet' : `${WB.hits.length} results in ${secs(WB.searchMs)} · ${WB.mode === 'lexical' ? 'BM25' : WB.mode}`;
-      const a = WB.answers.get(keyOf(WB.q, WB.k, WB.mode));
+      sSearch.textContent = WB.searchMs === null ? 'No search yet' : `${WB.hits.length} results in ${secs(WB.searchMs)} · BM25`;
+      const a = WB.answers.get(keyOf(WB.q, WB.k));
       sAnswer.textContent = a && a.ms ? `Answer in ${secs(a.ms)}` : 'No answer yet';
     }
 
@@ -852,8 +845,8 @@
       const done = busy(searchBtn, 'Searching…');
       const t0 = performance.now();
       try {
-        const body = { query: q, k: WB.k, mode: WB.mode };
-        const [hits, bm] = await Promise.all([api('/explore', body), WB.mode === 'lexical' ? api('/learn/bm25', body) : Promise.resolve(null)]);
+        const body = { query: q, k: WB.k };
+        const [hits, bm] = await Promise.all([api('/explore', body), api('/learn/bm25', body)]);
         if (id !== runId) return false;
         WB.searchMs = performance.now() - t0;
         WB.hits = hits; WB.bm = bm; WB.sel = hits.length ? 0 : -1;
@@ -868,14 +861,14 @@
       const ok = WB.hits.length && WB.q === input.value.trim() ? true : await runSearch({ keepRefs: true });
       if (!ok) return;
       WB.tab = 'answer'; store.set('wb.tab', 'answer'); setSeg(iTabs, 'answer');
-      const key = keyOf(WB.q, WB.k, WB.mode);
+      const key = keyOf(WB.q, WB.k);
       if (WB.answers.has(key) && WB.answers.get(key).text) { renderInspector(); return; }
       const entry = { text: null, ms: null, started: performance.now(), error: null };
       WB.answers.set(key, entry);
       renderInspector();
       const done = busy(answerBtn, 'Answering…');
       try {
-        const res = await api('/answer', { query: WB.q, k: WB.k, mode: WB.mode });
+        const res = await api('/answer', { query: WB.q, k: WB.k });
         entry.text = res.answer; entry.ms = performance.now() - entry.started;
       } catch (e) { entry.error = e.message; }
       finally { done(); renderInspector(); renderStatus(); }
@@ -894,7 +887,7 @@
       renderViewer(); renderInspector();
     }
     function pushHistory(q, n) {
-      WB.history = [{ q, k: WB.k, mode: WB.mode, n, t: Date.now() }, ...WB.history.filter((x) => !(x.q === q && x.k === WB.k && x.mode === WB.mode))].slice(0, 40);
+      WB.history = [{ q, k: WB.k, n, t: Date.now() }, ...WB.history.filter((x) => !(x.q === q && x.k === WB.k))].slice(0, 40);
       store.set('wb.history', WB.history);
     }
 
@@ -942,7 +935,7 @@
       if (!WB.history.length) { leftBody.replaceChildren(h('div', { class: 'wb-empty small' }, h('h3', null, 'No history yet'), h('p', null, 'Every search you run is kept here, on this browser.'))); return; }
       leftBody.replaceChildren(
         ...WB.history.map((x) => h('button', { type: 'button', class: 'r-item', onclick: () => { input.value = x.q; WB.k = x.k; kSel.value = String(x.k); runSearch(); } },
-          h('span', { class: 'r-main' }, h('span', { class: 'r-q' }, x.q), h('span', { class: 'r-meta' }, `${x.mode === 'lexical' ? 'BM25' : x.mode} · top ${x.k} · ${x.n} results · ${new Date(x.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`)))),
+          h('span', { class: 'r-main' }, h('span', { class: 'r-q' }, x.q), h('span', { class: 'r-meta' }, `BM25 · top ${x.k} · ${x.n} results · ${new Date(x.t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`)))),
         h('div', { style: 'padding:10px 12px' }, h('button', { class: 'btn plain', type: 'button', onclick: () => { WB.history = []; store.set('wb.history', []); renderHistory(); } }, 'Clear history')));
     }
     async function renderDataset() {
@@ -961,7 +954,7 @@
       const tiles = h('div', { class: 'ds-tiles' });
       runBtn.addEventListener('click', async () => {
         const done = busy(runBtn, 'Running…');
-        try { WB.dsData = await api('/evaluate', { dataset: WB.ds, k: Math.max(WB.k, 5), mode: WB.mode }); drawTiles(); drawList(); }
+        try { WB.dsData = await api('/evaluate', { dataset: WB.ds, k: Math.max(WB.k, 5) }); drawTiles(); drawList(); }
         catch (e) { list.replaceChildren(h('div', { class: 'wb-note bad' }, e.message)); }
         finally { done(); }
       });
@@ -971,7 +964,7 @@
         tiles.replaceChildren(...Object.entries(WB.dsData.recall).map(([kk, v]) => h('div', { class: 'ds-tile' + (kk === '5' && target !== null ? (v >= target ? ' ok' : ' bad') : '') }, h('b', null, f3(v)), h('span', null, `@${kk}`))));
       }
       function drawList() {
-        if (!WB.dsData) { list.replaceChildren(h('div', { class: 'wb-note' }, `Runs every question in ${pretty(WB.ds)} through your retriever with the toolbar’s mode${target !== null ? `. Target at @5 is ${f2(target)}` : ''}.`)); return; }
+        if (!WB.dsData) { list.replaceChildren(h('div', { class: 'wb-note' }, `Runs every question in ${pretty(WB.ds)} through your retriever${target !== null ? `. Target at @5 is ${f2(target)}` : ''}.`)); return; }
         const at5 = (q) => q.recall['5'] ?? 0;
         const qs = WB.dsData.questions.filter((q) => (WB.dsFilter === 'miss' ? at5(q) === 0 : WB.dsFilter === 'partial' ? at5(q) > 0 && at5(q) < 1 : true));
         list.replaceChildren(...(qs.length ? qs.map((q) => {
@@ -1044,7 +1037,7 @@
       return iBody.replaceChildren(inspectWhy(hit));
     }
     function inspectWhy(hit) {
-      if (WB.mode !== 'lexical' || !WB.bm) return h('div', { class: 'wb-note' }, `This result was ranked by ${WB.mode} search, which compares embeddings, so there is no per-term breakdown. Switch to BM25 to see one.`);
+      if (!WB.bm) return h('div', { class: 'wb-note' }, 'No breakdown found for this result. Run the search again.');
       const d = WB.bm;
       const bh = d.hits.find((x) => sameSpan(x, hit));
       if (!bh) return h('div', { class: 'wb-note' }, 'No breakdown found for this result. Run the search again.');
@@ -1071,7 +1064,7 @@
       return out;
     }
     function inspectAnswer() {
-      const key = keyOf(WB.q, WB.k, WB.mode);
+      const key = keyOf(WB.q, WB.k);
       const a = WB.answers.get(key);
       if (!WB.q) return h('div', { class: 'wb-note' }, 'Search for something first, then press Answer.');
       if (!a) return h('div', { class: 'insp' }, h('p', { class: 'hint', style: 'margin:0' }, `Qwen3-0.6B will answer “${WB.q}” from the top ${WB.k} sources.`), h('button', { class: 'btn', type: 'button', onclick: runAnswer }, 'Generate answer'));
@@ -1088,7 +1081,7 @@
     }
     function inspectPrompt() {
       if (!WB.q) return h('div', { class: 'wb-note' }, 'Search for something first.');
-      const key = keyOf(WB.q, WB.k, WB.mode);
+      const key = keyOf(WB.q, WB.k);
       const p = WB.prompts.get(key);
       if (!p) {
         const btn = h('button', { class: 'btn', type: 'button' }, 'Build the prompt');
@@ -1096,7 +1089,7 @@
         btn.addEventListener('click', async () => {
           const done = busy(btn, 'Building…');
           const stop = ticker(msg, 'Loading the tokenizer if needed… ');
-          try { WB.prompts.set(key, await api('/learn/prompt', { query: WB.q, k: WB.k, mode: WB.mode })); stop(); renderInspector(); }
+          try { WB.prompts.set(key, await api('/learn/prompt', { query: WB.q, k: WB.k })); stop(); renderInspector(); }
           catch (e) { stop(); msg.textContent = e.message; }
           finally { done(); }
         });
@@ -1173,46 +1166,34 @@
     const statsBox = h('div', { class: 'stats' });
     const draw = (hd) => statsBox.replaceChildren(
       stat('Chunks', n0(hd.chunks)), stat('Files', n0(hd.files)), stat('Vocabulary', n0(hd.vocabulary) + ' terms'),
-      stat('Max chunk size', n0(hd.max_chunk_size)), stat('Embeddings', hd.semantic ? hd.semantic.split('/').pop() : 'Not built'), stat('Answer model', hd.model.split('/').pop()));
+      stat('Max chunk size', n0(hd.max_chunk_size)), stat('Answer model', hd.model.split('/').pop()));
     whenHealth().then(draw);
-    let full = false;
     const size = slider('Max chunk size', 100, 2000, 50, health ? health.max_chunk_size : 2000, 'var(--accent)', () => {});
-    const kind = seg([['inc', 'Only changed files'], ['full', 'Full rebuild']], 'inc', (v) => { full = v === 'full'; }, 'Rebuild type');
-    const emb = h('input', { type: 'checkbox', id: 'ix-emb' });
     const runBtn = h('button', { class: 'btn', type: 'button' }, 'Rebuild index');
-    const cacheBtn = h('button', { class: 'btn gray', type: 'button' }, 'Clear query cache');
     const msg = h('span', { class: 'hint' });
     const err = errorLine();
     runBtn.addEventListener('click', async () => {
       err.textContent = '';
       const sz = Number(size.input.value);
-      let incremental = !full;
-      let note = '';
-      if (incremental && health && sz !== health.max_chunk_size) { incremental = false; note = 'The chunk size changed, so this is a full rebuild. '; }
       const done = busy(runBtn, 'Rebuilding…');
-      const stop = ticker(msg, note + 'Running for ');
+      const stop = ticker(msg, 'Running for ');
       try {
-        const r = await api('/index', { max_chunk_size: sz, incremental, semantic: emb.checked });
+        const r = await api('/index', { max_chunk_size: sz });
         stop();
-        msg.textContent = `Done in ${r.seconds} s: ${n0(r.chunks)} chunks from ${n0(r.files)} files. Cached queries were cleared.`;
+        msg.textContent = `Done in ${r.seconds} s: ${n0(r.chunks)} chunks from ${n0(r.files)} files.`;
         fileCache.clear();
         draw(await loadHealth());
       } catch (e) { stop(); msg.textContent = ''; err.textContent = e.message; }
       finally { done(); }
-    });
-    cacheBtn.addEventListener('click', async () => {
-      err.textContent = '';
-      try { await api('/cache/clear', {}); msg.textContent = 'Query cache cleared.'; } catch (e) { err.textContent = e.message; }
     });
     return h('div', { class: 'page' },
       pageHead('index', 'var(--c-corpus)', 'Lab', 'Index', 'The index lives in data/processed/. Rebuild it after changing the corpus or the chunking settings.'),
       statsBox,
       h('div', { class: 'panel' },
         h('div', { class: 'panel-title' }, 'Rebuild'),
-        h('div', { class: 'row', style: 'gap:24px;align-items:flex-end' }, size, kind),
-        h('p', { class: 'hint', style: 'margin:0' }, 'Only changed files hashes every file and re-chunks the new or modified ones, which is the incremental indexing bonus. A full rebuild takes about 5 seconds.'),
-        h('label', { class: 'row', style: 'gap:10px;cursor:pointer;align-items:flex-start', for: 'ix-emb' }, emb, h('span', null, 'Also build MiniLM embeddings', h('br'), h('span', { class: 'hint' }, 'Turns on Semantic and Hybrid search. Takes about 1.5 minutes and needs sentence-transformers installed.'))),
-        h('div', { class: 'row' }, runBtn, cacheBtn, msg),
+        h('div', { class: 'row', style: 'gap:24px;align-items:flex-end' }, size),
+        h('p', { class: 'hint', style: 'margin:0' }, 'Re-chunks and re-tokenizes the whole corpus. It takes about 5 seconds.'),
+        h('div', { class: 'row' }, runBtn, msg),
         err));
   }
 

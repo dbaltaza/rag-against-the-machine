@@ -1,4 +1,4 @@
-"""Lexical tokenizer shared by the indexer and the retriever.
+"""Lexical tokenizer shared by indexing and search.
 
 Questions rarely use the exact same words as the code they refer to: they
 paraphrase an idea, or quote an identifier verbatim.  To match both, every

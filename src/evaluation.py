@@ -69,6 +69,8 @@ def validate_results(
 ) -> List[str]:
     """Return the validation problems of a results file, if any."""
     problems: List[str] = []
+    if results.k < 0:
+        problems.append(f"k must be non-negative, got {results.k}")
     for entry in results.search_results:
         if len(entry.retrieved_sources) > results.k:
             problems.append(
@@ -82,7 +84,7 @@ def validate_results(
                     f"{entry.question_id}: source {source.file_path} is "
                     f"{width} characters wide (max {max_context_length})"
                 )
-            if width < 0 or source.first_character_index < 0:
+            if width <= 0 or source.first_character_index < 0:
                 problems.append(
                     f"{entry.question_id}: invalid span in {source.file_path}"
                 )

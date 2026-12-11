@@ -24,5 +24,5 @@ def test_api_validation(pipeline: RagPipeline) -> None:
     assert empty.status_code == 422
     negative = client.post("/search", json={"query": "x", "k": -1})
     assert negative.status_code == 422
-    bad_mode = client.post("/search", json={"query": "x", "mode": "nope"})
-    assert bad_mode.status_code == 422
+    unknown = client.post("/search", json={"query": "x", "mode": "hybrid"})
+    assert unknown.status_code == 422

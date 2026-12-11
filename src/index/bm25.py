@@ -1,14 +1,14 @@
 """A sparse BM25 index built on top of scipy.
 
 The index keeps a term-frequency matrix (documents x vocabulary).  BM25
-weights are derived from it at load time, which makes the persisted file
-small and lets incremental indexing replace individual rows.
+weights are derived from it at load time, which keeps the persisted file
+small.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Tuple
 
 import numpy as np
 import scipy.sparse as sp
@@ -52,7 +52,6 @@ class BM25Index:
     def build(
         cls,
         documents: Iterable[str],
-        vocabulary: Dict[str, int] | None = None,
         k1: float = 1.5,
         b: float = 0.75,
     ) -> "BM25Index":
@@ -60,16 +59,13 @@ class BM25Index:
 
         Args:
             documents: Texts to index, one per document.
-            vocabulary: Existing vocabulary to extend (for incremental
-                indexing).  A new one is created when omitted.
             k1: BM25 saturation parameter.
             b: BM25 length normalisation parameter.
 
         Returns:
             The index.
         """
-        vocabulary = dict(vocabulary) if vocabulary else {}
-        matrix = term_frequency_matrix(documents, vocabulary)
+        matrix, vocabulary = term_frequency_matrix(documents)
         return cls(matrix, vocabulary, k1=k1, b=b)
 
     def _compute_weights(self) -> sp.csr_matrix:
@@ -122,10 +118,7 @@ class BM25Index:
 
         Documents with a zero score are never returned.
         """
-        if k <= 0 or self.document_count == 0:
-            return []
-        scores = self.scores(query)
-        return top_k(scores, k)
+        return top_k(self.scores(query), k)
 
 
 def top_k(scores: FloatArray, k: int) -> List[Tuple[int, float]]:
@@ -143,17 +136,18 @@ def top_k(scores: FloatArray, k: int) -> List[Tuple[int, float]]:
 
 
 def term_frequency_matrix(
-    documents: Iterable[str], vocabulary: Dict[str, int]
-) -> sp.csr_matrix:
-    """Build a CSR term-frequency matrix, extending ``vocabulary`` in place.
+    documents: Iterable[str],
+) -> Tuple[sp.csr_matrix, Dict[str, int]]:
+    """Tokenize documents into a CSR term-frequency matrix.
 
     Args:
         documents: Texts to tokenize.
-        vocabulary: Term to column mapping; unknown terms are appended.
 
     Returns:
-        The (documents, terms) matrix of raw counts.
+        The (documents, terms) matrix of raw counts and the term to column
+        mapping, in order of first appearance.
     """
+    vocabulary: Dict[str, int] = {}
     indptr: List[int] = [0]
     indices: List[int] = []
     data: List[int] = []
@@ -169,29 +163,12 @@ def term_frequency_matrix(
             data.append(count)
         indptr.append(len(indices))
         row_count += 1
-    shape = (row_count, len(vocabulary))
-    return sp.csr_matrix(
+    matrix = sp.csr_matrix(
         (
             np.asarray(data, dtype=np.float32),
             np.asarray(indices, dtype=np.int32),
             np.asarray(indptr, dtype=np.int64),
         ),
-        shape=shape,
+        shape=(row_count, len(vocabulary)),
     )
-
-
-def stack_rows(
-    blocks: Sequence[sp.csr_matrix], column_count: int
-) -> sp.csr_matrix:
-    """Vertically stack CSR blocks, padding each to ``column_count``."""
-    padded = []
-    for block in blocks:
-        if block.shape[1] < column_count:
-            block = sp.csr_matrix(
-                (block.data, block.indices, block.indptr),
-                shape=(block.shape[0], column_count),
-            )
-        padded.append(block)
-    if not padded:
-        return sp.csr_matrix((0, column_count), dtype=np.float32)
-    return sp.vstack(padded, format="csr")
+    return matrix, vocabulary
