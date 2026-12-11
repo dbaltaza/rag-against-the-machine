@@ -37,9 +37,8 @@ this repository.
 ### Requirements
 
 - Python 3.10+ and [uv](https://docs.astral.sh/uv/).
-- Several GB of free disk space for dependencies and model weights. On
-  Linux x86-64, the locked PyTorch and CUDA wheels alone download about
-  3 GB before extraction and before the model weights are fetched.
+- About 1 GB of free disk space for dependencies, plus the model weights
+  fetched on first use. PyTorch is the CPU-only build, so no GPU is needed.
 - The vLLM repository under `data/raw/vllm-0.10.1/` and the datasets under
   `data/datasets/{UnansweredQuestions,AnsweredQuestions}/`.
 
@@ -48,6 +47,28 @@ this repository.
 ```sh
 make install            # uv sync
 ```
+
+This project uses CPU-only PyTorch (pinned to the PyTorch CPU index in
+`pyproject.toml`), so the install is small (~1 GB total) and does not
+require a GPU. RAG with BM25 retrieval and a small local LLM does not need
+CUDA.
+
+#### Troubleshooting: `No space left on device`
+
+If `make install` fails with `os error 28`, your home directory is full or
+over quota. Free some space, or move the uv cache and the virtual
+environment to a bigger partition:
+
+```sh
+uv cache clean
+mkdir -p /sgoinfre/$USER
+export UV_CACHE_DIR=/sgoinfre/$USER/uv-cache
+export UV_PROJECT_ENVIRONMENT=/sgoinfre/$USER/rag-venv
+export UV_LINK_MODE=copy
+make install
+```
+
+To see what is using space: `df -h ~` and `du -sh ~/.cache/* | sort -h | tail`.
 
 ### Makefile targets
 
