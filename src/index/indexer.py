@@ -12,6 +12,7 @@ from src.chunking import chunk_file
 from src.chunking.base import strategy_for
 from src.index.bm25 import term_frequency_matrix
 from src.index.index import Index
+from src.io_utils import project_relative_path
 from src.models import Chunk, IndexManifest
 
 EXCLUDED_DIRS: FrozenSet[str] = frozenset({
@@ -50,11 +51,14 @@ def read_text(path: Path) -> Optional[str]:
 def corpus_files(raw_directory: Path) -> List[Path]:
     """List the indexable files of the corpus, sorted."""
     files: List[Path] = []
+    root = raw_directory.resolve()
     for path in raw_directory.rglob("*"):
         if not path.is_file() or strategy_for(path.name) is None:
             continue
         relative_parts = path.relative_to(raw_directory).parts
         if any(part in EXCLUDED_DIRS for part in relative_parts):
+            continue
+        if path.is_symlink() and not path.resolve().is_relative_to(root):
             continue
         files.append(path)
     return sorted(files)
@@ -81,7 +85,10 @@ def build_index(raw_directory: str | Path, max_chunk_size: int) -> Index:
             continue
         file_count += 1
         chunks.extend(
-            chunk_file(path.as_posix(), text, max_chunk_size, min_chunk_size)
+            chunk_file(
+                project_relative_path(path), text, max_chunk_size,
+                min_chunk_size,
+            )
         )
     matrix, vocabulary = term_frequency_matrix(
         tqdm(

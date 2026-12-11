@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+from os.path import relpath
 from pathlib import Path
 from typing import Type, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 class InputError(Exception):
     """Raised for any problem with a user-provided input."""
+
+
+def project_relative_path(path: str | Path) -> str:
+    """Return a project-relative source path with POSIX separators."""
+    return Path(relpath(path, PROJECT_ROOT)).as_posix()
 
 
 def load_model(path: str | Path, model: Type[ModelT]) -> ModelT:

@@ -7,6 +7,8 @@ from typing import List
 
 from pydantic import BaseModel, Field
 
+MAX_CONTEXT_LENGTH = 2000
+
 
 class MinimalSource(BaseModel):
     """A single source location inside the indexed corpus.

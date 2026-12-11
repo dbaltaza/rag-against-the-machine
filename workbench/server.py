@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from src.api import QueryRequest, Request, create_router
 from src.evaluation import DEFAULT_KS, MIN_IOU, interval_iou, question_recall
-from src.io_utils import InputError, load_model
+from src.io_utils import PROJECT_ROOT, InputError, load_model
 from src.models import (
     AnsweredQuestion,
     MinimalSource,
@@ -136,6 +136,7 @@ def create_app(
     lock = threading.Lock()
 
     def dataset_names() -> List[str]:
+        """Return the available ground-truth dataset file names."""
         if not answered_directory.is_dir():
             return []
         return sorted(path.name for path in answered_directory.glob("*.json"))
@@ -191,7 +192,7 @@ def create_app(
     def corpus_text(path: str) -> str:
         """Read a corpus file, refusing anything outside the raw corpus."""
         root = pipeline.raw_directory.resolve()
-        target = Path(path).resolve()
+        target = (PROJECT_ROOT / path).resolve()
         if not target.is_relative_to(root):
             raise HTTPException(
                 status_code=403, detail="Only corpus files can be read"

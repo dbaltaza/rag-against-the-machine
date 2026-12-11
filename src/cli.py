@@ -10,11 +10,14 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from src.io_utils import InputError
-from src.models import MinimalSearchResults, StudentSearchResults
+from src.io_utils import InputError, save_model
+from src.models import (
+    MAX_CONTEXT_LENGTH,
+    MinimalSearchResults,
+    StudentSearchResults,
+    StudentSearchResultsAndAnswer,
+)
 from src.pipeline import RagPipeline
-
-MAX_CONTEXT_LENGTH = 2000
 
 
 def _as_int(value: Any, name: str, minimum: int = 0) -> int:
@@ -99,6 +102,7 @@ class RagCli:
         query: Optional[str] = None,
         k: int = 10,
         as_json: bool = False,
+        save_directory: str = "data/output/search_results",
     ) -> None:
         """Return the top-k sources for a single query.
 
@@ -106,21 +110,21 @@ class RagCli:
             query: The question to search for.
             k: Number of sources to return.
             as_json: Print a StudentSearchResults JSON instead of a list.
+            save_directory: Directory receiving query.json.
         """
         text = _as_query(query)
         count = _as_int(k, "k")
+        directory = _as_path(save_directory, "save_directory")
         hits = self._pipeline.search(text, count)
+        entry = MinimalSearchResults(
+            question_id="query",
+            question=text,
+            retrieved_sources=[hit.to_minimal() for hit in hits],
+        )
+        output = StudentSearchResults(search_results=[entry], k=count)
+        save_model(directory, "query.json", output)
         if as_json:
-            entry = MinimalSearchResults(
-                question_id="query",
-                question=text,
-                retrieved_sources=[hit.to_minimal() for hit in hits],
-            )
-            print(
-                StudentSearchResults(
-                    search_results=[entry], k=count
-                ).model_dump_json(indent=2)
-            )
+            print(output.model_dump_json(indent=2))
             return
         if not hits:
             print("No matching source found.")
@@ -159,17 +163,25 @@ class RagCli:
         query: Optional[str] = None,
         k: int = 5,
         as_json: bool = False,
+        save_directory: str = "data/output/search_results_and_answer",
     ) -> None:
         """Answer a single query using the retrieved context.
 
         Args:
             query: The question to answer.
             k: Number of sources retrieved as context.
-            as_json: Print the MinimalAnswer as JSON.
+            as_json: Print the StudentSearchResultsAndAnswer JSON.
+            save_directory: Directory receiving query.json.
         """
-        result = self._pipeline.answer(_as_query(query), _as_int(k, "k"))
+        count = _as_int(k, "k")
+        directory = _as_path(save_directory, "save_directory")
+        result = self._pipeline.answer(_as_query(query), count)
+        output = StudentSearchResultsAndAnswer(
+            search_results=[result], k=count
+        )
+        save_model(directory, "query.json", output)
         if as_json:
-            print(result.model_dump_json(indent=2))
+            print(output.model_dump_json(indent=2))
             return
         print("Sources:")
         for rank, source in enumerate(result.retrieved_sources, start=1):

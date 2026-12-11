@@ -37,7 +37,9 @@ this repository.
 ### Requirements
 
 - Python 3.10+ and [uv](https://docs.astral.sh/uv/).
-- ~3 GB of free disk space for the deep-learning stack and model weights.
+- Several GB of free disk space for dependencies and model weights. On
+  Linux x86-64, the locked PyTorch and CUDA wheels alone download about
+  3 GB before extraction and before the model weights are fetched.
 - The vLLM repository under `data/raw/vllm-0.10.1/` and the datasets under
   `data/datasets/{UnansweredQuestions,AnsweredQuestions}/`.
 
@@ -67,9 +69,9 @@ Every command runs as `uv run python -m src <command> [options]`.
 | Command | Options | Purpose |
 |---------|---------|---------|
 | `index` | `--max_chunk_size <int>` (default 2000) | Ingest `data/raw/` and write the index to `data/processed/` |
-| `search <query>` | `--k <int>`, `--as_json` | Top-k sources for one query |
+| `search <query>` | `--k <int>`, `--save_directory`, `--as_json` | Write one query's top-k sources as `StudentSearchResults` |
 | `search_dataset` | `--dataset_path`, `--k`, `--save_directory` | Search a whole dataset, write a `StudentSearchResults` JSON |
-| `answer <query>` | `--k <int>`, `--as_json` | Retrieve and answer one query |
+| `answer <query>` | `--k <int>`, `--save_directory`, `--as_json` | Write one query's sources and answer as `StudentSearchResultsAndAnswer` |
 | `answer_dataset` | `--student_search_results_path`, `--save_directory`, `--max_sources` | Answer every question of a results file, write a `StudentSearchResultsAndAnswer` JSON |
 | `evaluate` | `--student_search_results_path`, `--dataset_path`, `--max_context_length` | Recall@1/3/5/10 against a ground-truth dataset |
 | `serve` | `--host`, `--port` | Local HTTP API (bonus) |
@@ -77,7 +79,13 @@ Every command runs as `uv run python -m src <command> [options]`.
 Global options go before the command and select the directories:
 `--raw_directory`, `--processed_directory`, `--model_name`.
 
-Output files are named after the input file and written into
+Single-query commands write `query.json` in
+`data/output/search_results/` or `data/output/search_results_and_answer/`.
+Use `--save_directory` to choose another folder and `--as_json` to also
+print the JSON to stdout. Each run replaces any existing `query.json`
+in the selected folder.
+
+Batch output files are named after the input file and written into
 `--save_directory`, so scope that directory by dataset
 (`UnansweredQuestions` or `AnsweredQuestions`) to avoid overwriting runs.
 
@@ -255,6 +263,10 @@ Effect of the parameters (recall@5, docs / code):
 | file path once | 0.86 | 0.82 |
 | **file path twice (default)** | **0.88** | **0.85** |
 
+With the same defaults and a 1,000-character maximum, the local evaluator
+measured 0.870 docs and 0.808 code recall@5. At the 2,000-character
+maximum, the corresponding scores were 0.880 and 0.848.
+
 Smaller chunks keep the IoU with the reference span high but split the
 vocabulary of a function across several documents, which hurts BM25.
 Merging tiny neighbours (import blocks, one-line constants) into
@@ -278,8 +290,8 @@ questions (+13 points): many questions name the module they ask about.
   identifiers verbatim, which exact term matching handles best. They were
   dropped to keep the system small.
 - **Spans, not text, are the contract**: results carry only file path and
-  character offsets; `answer_dataset` re-reads the text from disk, so it
-  works on any results file, even one produced by another retriever.
+  character offsets. `answer_dataset` verifies that the spans refer to
+  files within the configured corpus and reads their text from disk.
 - **Lazy loading**: the language model is only loaded by `answer` /
   `answer_dataset`; every retrieval command runs without torch models.
 - **Prompting**: thinking is disabled (`enable_thinking=False`); sources are

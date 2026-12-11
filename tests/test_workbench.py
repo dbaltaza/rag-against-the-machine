@@ -5,14 +5,15 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from src.io_utils import project_relative_path
 from src.pipeline import RagPipeline
 from workbench.server import create_app
 
 
 def _dataset(tmp_path: Path, corpus: Path) -> Path:
     """Write a one-question ground-truth dataset about sprockets."""
-    md = (corpus / "repo" / "docs" / "sprockets.md").as_posix()
-    text = (corpus / "repo" / "docs" / "sprockets.md").read_text()
+    md = corpus / "repo" / "docs" / "sprockets.md"
+    text = md.read_text()
     start = text.index("## Installing")
     answered = tmp_path / "datasets" / "AnsweredQuestions"
     answered.mkdir(parents=True)
@@ -22,7 +23,7 @@ def _dataset(tmp_path: Path, corpus: Path) -> Path:
             "question": "How do I install sprockets?",
             "answer": "pip install sprocket",
             "sources": [{
-                "file_path": md,
+                "file_path": project_relative_path(md),
                 "first_character_index": start,
                 "last_character_index": start + 60,
             }],
@@ -52,7 +53,7 @@ def test_file_endpoint_stays_in_corpus(
     pipeline: RagPipeline, corpus: Path, tmp_path: Path
 ) -> None:
     client = TestClient(create_app(pipeline))
-    md = (corpus / "repo" / "docs" / "sprockets.md").as_posix()
+    md = project_relative_path(corpus / "repo" / "docs" / "sprockets.md")
     ok = client.get("/file", params={"path": md})
     assert ok.status_code == 200 and "Sprocket guide" in ok.json()["text"]
     secret = tmp_path / "secret.txt"

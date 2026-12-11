@@ -13,7 +13,7 @@ from typing import Callable, Dict, List, TypeVar
 import scipy.sparse as sp
 
 from src.index.bm25 import BM25Index
-from src.io_utils import InputError
+from src.io_utils import InputError, project_relative_path
 from src.models import Chunk, IndexManifest, ScoredSource
 
 CHUNKS_FILE = "chunks.jsonl"
@@ -115,9 +115,15 @@ def _read(path: Path, parse: Callable[[Path], T]) -> T:
 
 
 def _parse_chunks(path: Path) -> List[Chunk]:
-    """One chunk per non-blank JSON line."""
+    """Read chunks and normalize paths from older indexes."""
     with path.open("r", encoding="utf-8") as f:
-        return [Chunk.model_validate_json(line) for line in f if line.strip()]
+        chunks = [
+            Chunk.model_validate_json(line) for line in f if line.strip()
+        ]
+    for chunk in chunks:
+        if Path(chunk.file_path).is_absolute():
+            chunk.file_path = project_relative_path(chunk.file_path)
+    return chunks
 
 
 def _parse_vocabulary(path: Path) -> Dict[str, int]:
