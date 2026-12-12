@@ -8,7 +8,7 @@ DATASET ?= data/datasets/UnansweredQuestions/dataset_docs_public.json
 TRUTH ?= data/datasets/AnsweredQuestions/dataset_docs_public.json
 SCOPE ?= UnansweredQuestions
 
-.PHONY: install run debug clean lint lint-strict test index search-dataset evaluate answer-dataset serve workbench
+.PHONY: install run debug clean lint lint-strict test index search-dataset evaluate answer-dataset answer serve workbench
 
 install:
 	uv sync
@@ -42,6 +42,9 @@ search-dataset:
 
 evaluate:
 	$(PYTHON) -m $(MODULE) evaluate --student_search_results_path data/output/search_results/$(SCOPE)/$(notdir $(DATASET)) --dataset_path $(TRUTH)
+
+answer:
+	$(PYTHON) -m $(MODULE) answer "$(Q)" --k $(K)
 
 answer-dataset:
 	$(PYTHON) -m $(MODULE) answer_dataset --student_search_results_path data/output/search_results/$(SCOPE)/$(notdir $(DATASET)) --save_directory data/output/search_results_and_answer/$(SCOPE)

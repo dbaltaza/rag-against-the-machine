@@ -81,6 +81,7 @@ To see what is using space: `df -h ~` and `du -sh ~/.cache/* | sort -h | tail`.
 | `make lint-strict` | `flake8 .` + `mypy . --strict` |
 | `make test` | `pytest` |
 | `make clean` | Removes `__pycache__`, `.mypy_cache`, `.pytest_cache` |
+| `make answer Q="..."` | Answers one question (`K` sets the number of sources) |
 | `make index` / `make search-dataset` / `make evaluate` / `make answer-dataset` | Shortcuts for the pipeline (see variables at the top of the Makefile) |
 
 ### Command-line interface
