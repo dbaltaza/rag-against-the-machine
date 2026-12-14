@@ -4,7 +4,7 @@ Questions rarely use the exact same words as the code they refer to: they
 paraphrase an idea, or quote an identifier verbatim.  To match both, every
 identifier is kept as a whole token *and* split into its camelCase /
 snake_case parts.  ``FusedMoEActivationFormat`` therefore yields
-``fusedmoeactivationformat``, ``fused``, ``moe``, ``activation`` and
+``fusedmoeactivationformat``, ``fused``, ``mo``, ``e``, ``activation`` and
 ``format``.
 """
 

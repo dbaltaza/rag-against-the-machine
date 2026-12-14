@@ -143,3 +143,12 @@ def test_answer_dataset_rejects_invalid_sources(
     with pytest.raises(InputError, match=error):
         pipeline.answer_dataset(path, directory, max_sources=0)
     assert not directory.exists()
+
+
+@pytest.mark.parametrize("port", [-1, 0, 65536, 99999, "abc"])
+def test_serve_rejects_invalid_ports(
+    port: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("src.api.serve", lambda *args: None)
+    with pytest.raises(InputError, match="--port"):
+        RagCli().serve(port=port)  # type: ignore[arg-type]

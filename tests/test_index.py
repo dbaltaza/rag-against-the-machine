@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from src.index import Index, build_index
-from src.index.index import CHUNKS_FILE
+from src.index.index import CHUNKS_FILE, TF_FILE, VOCAB_FILE
 from src.io_utils import PROJECT_ROOT, InputError
 
 
@@ -57,5 +57,27 @@ def test_missing_index(tmp_path: Path) -> None:
 def test_corrupted_index(corpus: Path, tmp_path: Path) -> None:
     build_index(corpus, max_chunk_size=400).save(tmp_path / "processed")
     (tmp_path / "processed" / CHUNKS_FILE).write_text("{not json\n")
+    with pytest.raises(InputError, match="Corrupted index"):
+        Index.load(tmp_path / "processed")
+
+
+@pytest.mark.parametrize("content", [b"", b"junk", b"PK\x03\x04truncated"])
+def test_corrupted_matrix(
+    corpus: Path, tmp_path: Path, content: bytes
+) -> None:
+    build_index(corpus, max_chunk_size=400).save(tmp_path / "processed")
+    (tmp_path / "processed" / TF_FILE).write_bytes(content)
+    with pytest.raises(InputError, match="Corrupted index"):
+        Index.load(tmp_path / "processed")
+
+
+@pytest.mark.parametrize(
+    "name, content", [(CHUNKS_FILE, ""), (VOCAB_FILE, "{}")]
+)
+def test_index_files_that_do_not_match(
+    corpus: Path, tmp_path: Path, name: str, content: str
+) -> None:
+    build_index(corpus, max_chunk_size=400).save(tmp_path / "processed")
+    (tmp_path / "processed" / name).write_text(content)
     with pytest.raises(InputError, match="Corrupted index"):
         Index.load(tmp_path / "processed")

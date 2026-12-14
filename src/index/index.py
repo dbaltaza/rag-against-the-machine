@@ -7,8 +7,10 @@ files under ``data/processed/``.
 from __future__ import annotations
 
 import json
+import zlib
 from pathlib import Path
 from typing import Callable, Dict, List, TypeVar
+from zipfile import BadZipFile
 
 import scipy.sparse as sp
 
@@ -84,31 +86,41 @@ class Index:
 
         Raises:
             InputError: When a file is missing ("No index found") or
-                cannot be parsed ("Corrupted index").
+                cannot be parsed, or the files do not match each other
+                ("Corrupted index").
         """
         source = Path(directory)
         if not all((source / name).is_file() for name in FILES):
             raise InputError(
                 f"No index found under {source}: run 'index' first"
             )
-        return cls(
-            _read(source / CHUNKS_FILE, _parse_chunks),
-            _read(source / TF_FILE, lambda path: sp.load_npz(path).tocsr()),
-            _read(source / VOCAB_FILE, _parse_vocabulary),
-            _read(
-                source / MANIFEST_FILE,
-                lambda path: IndexManifest.model_validate_json(
-                    path.read_text(encoding="utf-8")
-                ),
+        chunks = _read(source / CHUNKS_FILE, _parse_chunks)
+        matrix = _read(
+            source / TF_FILE, lambda path: sp.load_npz(path).tocsr()
+        )
+        vocabulary = _read(source / VOCAB_FILE, _parse_vocabulary)
+        manifest = _read(
+            source / MANIFEST_FILE,
+            lambda path: IndexManifest.model_validate_json(
+                path.read_text(encoding="utf-8")
             ),
         )
+        if matrix.shape != (len(chunks), len(vocabulary)):
+            raise InputError(
+                f"Corrupted index: the files under {source} do not match "
+                "each other, run 'index' again"
+            )
+        return cls(chunks, matrix, vocabulary, manifest)
 
 
 def _read(path: Path, parse: Callable[[Path], T]) -> T:
     """Parse one index file, reporting any failure as a corrupted index."""
     try:
         return parse(path)
-    except (OSError, ValueError) as error:
+    except (
+        OSError, ValueError, TypeError, KeyError, EOFError, BadZipFile,
+        zlib.error,
+    ) as error:
         raise InputError(
             f"Corrupted index: Cannot read {path}: {error}"
         ) from error

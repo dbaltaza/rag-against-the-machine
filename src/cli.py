@@ -19,6 +19,8 @@ from src.models import (
 )
 from src.pipeline import RagPipeline
 
+MAX_PORT = 65535
+
 
 def _as_int(value: Any, name: str, minimum: int = 0) -> int:
     """Coerce a CLI value to an int at least ``minimum``."""
@@ -253,11 +255,16 @@ class RagCli:
 
         Args:
             host: Interface to bind.
-            port: TCP port to listen on.
+            port: TCP port to listen on (1..65535).
         """
+        number = _as_int(port, "port", minimum=1)
+        if number > MAX_PORT:
+            raise InputError(
+                f"--port must be at most {MAX_PORT}, got {number}"
+            )
         from src.api import serve
 
-        serve(self._pipeline, str(host), _as_int(port, "port", minimum=1))
+        serve(self._pipeline, str(host), number)
 
     def version(self) -> None:
         """Print the project version."""
